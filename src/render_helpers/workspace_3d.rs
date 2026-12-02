@@ -79,7 +79,11 @@ pub fn compute_workspace_3d_pose(
     }
 
     let diff = ws_idx as f64 - render_idx;
-    if diff.abs() > 2.25 {
+    // Smoothly dissolve neighboring workspaces to 0 before the switch animation's spring settle
+    // tail (and hide unvisited neighbors during slight underdamped overshoot), eliminating any
+    // lingering ghost/shadow edges right after a switch visually finishes.
+    let exit_fade = 1.0 - smoothstep(0.80, 0.945, diff.abs() as f32);
+    if exit_fade <= 0.004 {
         return None;
     }
 
@@ -139,7 +143,10 @@ pub fn compute_workspace_3d_pose(
 
             let face_cos = phi.cos().clamp(0.0, 1.0);
             let dim = (cfg.dim * (1.0 - face_cos as f32)).clamp(0., 0.85);
-            let alpha = (1.0 - cfg.fade * (1.0 - face_cos as f32)).clamp(0.05, 1.0);
+            let alpha = ((1.0 - cfg.fade * (1.0 - face_cos as f32)) * exit_fade).clamp(0.0, 1.0);
+            if alpha <= 0.004 {
+                return None;
+            }
             let sheen = cfg.sheen * (phi.sin().abs() as f32);
 
             Some(Workspace3DPose {
@@ -167,7 +174,10 @@ pub fn compute_workspace_3d_pose(
             let z_offset = (theta.abs() / max_angle.max(0.1)) * h * 0.14 * effect_weight
                 + (1.0 - depth_scale).max(0.0) * h * 0.2;
             let dim = (cfg.dim * eased as f32 * 0.6).clamp(0., 0.8);
-            let alpha = (1.0 - cfg.fade * eased as f32).clamp(0.05, 1.0);
+            let alpha = ((1.0 - cfg.fade * eased as f32) * exit_fade).clamp(0.0, 1.0);
+            if alpha <= 0.004 {
+                return None;
+            }
             let sheen = cfg.sheen * (theta.sin().abs() as f32 * 1.4).min(1.0);
 
             Some(Workspace3DPose {
@@ -203,7 +213,10 @@ pub fn compute_workspace_3d_pose(
             let center_y = seam_y + dir * half_h * fold_angle.cos() + bounce_offset_y * 0.5;
             let z_offset = half_h * fold_angle.sin().abs() + (1.0 - zoom).max(0.0) * h * 0.3;
             let dim = (cfg.dim * fold_angle.sin().abs() as f32).clamp(0., 0.85);
-            let alpha = (1.0 - cfg.fade * eased as f32).clamp(0.05, 1.0);
+            let alpha = ((1.0 - cfg.fade * eased as f32) * exit_fade).clamp(0.0, 1.0);
+            if alpha <= 0.004 {
+                return None;
+            }
             let sheen = cfg.sheen * (fold_angle.sin().abs() as f32);
 
             Some(Workspace3DPose {
@@ -242,7 +255,10 @@ pub fn compute_workspace_3d_pose(
             let rotate_x = -(eased * max_angle * 0.28) + bounce_tilt;
             let rotate_y = clamped * max_angle * 0.30;
             let dim = (cfg.dim * eased as f32 * 0.70).clamp(0., 0.85);
-            let alpha = (1.0 - cfg.fade * eased as f32).clamp(0.05, 1.0);
+            let alpha = ((1.0 - cfg.fade * eased as f32) * exit_fade).clamp(0.0, 1.0);
+            if alpha <= 0.004 {
+                return None;
+            }
             let sheen = cfg.sheen * ((roll.sin().abs() * 1.6) as f32).min(1.0);
 
             Some(Workspace3DPose {
@@ -278,7 +294,10 @@ pub fn compute_workspace_3d_pose(
                 + eased * h * 0.22
                 + (1.0 - zoom).max(0.0) * focal * 0.35;
             let dim = (cfg.dim * eased as f32 * 0.75).clamp(0., 0.85);
-            let alpha = (1.0 - cfg.fade * eased as f32).clamp(0.05, 1.0);
+            let alpha = ((1.0 - cfg.fade * eased as f32) * exit_fade).clamp(0.0, 1.0);
+            if alpha <= 0.004 {
+                return None;
+            }
             let sheen = cfg.sheen * (yaw.sin().abs() as f32 * 1.25).min(1.0);
 
             Some(Workspace3DPose {

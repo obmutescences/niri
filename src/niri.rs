@@ -5289,10 +5289,13 @@ impl Niri {
 
                     process!(geo)(ws.render_background());
                 }
+
+                // Only render flat 2D workspace shadows when not using the 3D perspective shader;
+                // during 3D switches they don't match the rotated geometry and float behind as
+                // misaligned upper/lower shadow boxes.
+                mon.render_workspace_shadows(ctx.renderer, &mut |elem| push(elem.into()));
             }
         }
-
-        mon.render_workspace_shadows(ctx.renderer, &mut |elem| push(elem.into()));
 
         // Subtle backdrop dimming & counter-zoom parallax while workspace-dip is active.
         let (backdrop_dim, backdrop_parallax) = mon.dip_backdrop_effects();

@@ -470,6 +470,72 @@ fn workspace_3d_poses_all_five_styles_cleanly() {
     .unwrap();
     assert!(sw.center_x > 100.0);
     assert!(sw.rotate_y > 0.1);
+
+    // Near rest / underdamped overshoot tail (e.g. render_idx = 1.046 switching 0 -> 1):
+    // both outgoing WS 0 (diff = -1.046) and unvisited WS 2 (diff = +0.954) must be culled
+    // completely (`None`) across all styles so no ghost shadows linger after landing!
+    for style in [
+        niri_config::WorkspaceSwitch3DStyle::Cube,
+        niri_config::WorkspaceSwitch3DStyle::TiltSlide,
+        niri_config::WorkspaceSwitch3DStyle::Fold,
+        niri_config::WorkspaceSwitch3DStyle::Fan,
+        niri_config::WorkspaceSwitch3DStyle::Swivel,
+    ] {
+        let c3d = niri_config::WorkspaceSwitch3D {
+            style,
+            fade: 1.0,
+            dim: 1.0,
+            ..cfg
+        };
+        assert!(
+            compute_workspace_3d_pose(
+                0,
+                1.046,
+                -0.5,
+                1.0,
+                0.0,
+                0.0,
+                Size::from((1920., 1080.)),
+                c3d,
+                0.0,
+                1.0,
+            )
+            .is_none(),
+            "outgoing workspace should be fully gone in overshoot tail for {style:?}"
+        );
+        assert!(
+            compute_workspace_3d_pose(
+                2,
+                1.046,
+                -0.5,
+                1.0,
+                0.0,
+                0.0,
+                Size::from((1920., 1080.)),
+                c3d,
+                0.0,
+                1.0,
+            )
+            .is_none(),
+            "unvisited neighbor should not peek in during overshoot for {style:?}"
+        );
+        assert!(
+            compute_workspace_3d_pose(
+                1,
+                1.046,
+                -0.5,
+                1.0,
+                0.0,
+                0.0,
+                Size::from((1920., 1080.)),
+                c3d,
+                0.0,
+                1.0,
+            )
+            .is_some(),
+            "active workspace must stay visible for {style:?}"
+        );
+    }
 }
 
 fn advance_animations(layout: &mut Layout<TestWindow>, msec: u64) {
