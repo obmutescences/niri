@@ -1,7 +1,6 @@
 use std::time::Duration;
 
-use niri_config::{WorkspaceDip, WorkspaceDipMode, WorkspaceSwitch3D, WorkspaceSwitch3DPivot};
-use smithay::utils::{Logical, Point, Rectangle, Scale};
+use niri_config::{WorkspaceDip, WorkspaceDipMode};
 
 use crate::animation::impulse::{asymmetric_bell, impulse_spring};
 use crate::animation::{Animation, Clock};
@@ -21,19 +20,18 @@ enum DipRuntime {
         anim: Animation,
         distance_factor: f64,
     },
-    /// Single-phase analytical impulse spring (`0 -> 1 -> 0`, zero velocity kink).
-    Impulse {
-        anim: Animation,
-        distance_factor: f64,
-    },
-    /// Velocity-coupled spring camera tracker (`depth` smoothly follows real-time switch speed
-    /// and cruises during rapid chained switches, then springs cleanly back to 0 at rest).
+    /// Velocity-coupled spring camera tracker (`depth` smoothly follows live gestures and cruises
+    /// during rapid chained switches, while discrete switches follow a clean monotonic dip-and-
+    /// release envelope so underdamped `workspace-switch` rebound tails never cause a double-dip).
     Velocity {
         depth: f64,
         vel: f64,
         last_time: Duration,
-        last_idx: f64,
-        cruise_floor: f64,
+        switch_start: Option<Duration>,
+        switch_from: f64,
+        switch_to: f64,
+        distance_factor: f64,
+        released: bool,
     },
 }
 
@@ -47,8 +45,8 @@ struct WorkspaceBounce {
 
 /// Self-contained workspace transition effects state stored on `Monitor`.
 ///
-/// Consolidates `workspace-dip`, `workspace-switch-3d` (Engine A & B), and `workspace-bounce`
-/// so `src/layout/monitor.rs` stays clean and low-conflict.
+/// Consolidates `workspace-dip`, `workspace-switch-3d` (3D perspective buffer pool), and
+/// `workspace-bounce` so `src/layout/monitor.rs` stays clean and low-conflict.
 #[derive(Debug)]
 pub struct WorkspaceEffectsState {
     dip: Option<DipRuntime>,
@@ -57,7 +55,7 @@ pub struct WorkspaceEffectsState {
     last_switch_velocity: f64,
     last_sample_time: Option<Duration>,
     last_sample_idx: Option<f64>,
-    /// Lazily-allocated 3D offscreen buffer pool for Engine B perspective shaders.
+    /// Lazily-allocated 3D offscreen buffer pool for true 3D perspective shaders.
     pub ws3d_buffers: Workspace3DBufferPool,
 }
 
@@ -72,15 +70,6 @@ impl Default for WorkspaceEffectsState {
             ws3d_buffers: Workspace3DBufferPool::default(),
         }
     }
-}
-
-/// Per-workspace Engine A (zero-FBO) transform computed by `workspace_3d_transform`.
-#[derive(Debug, Clone, Copy)]
-pub struct Workspace3DEngineATransform {
-    pub scale: Scale<f64>,
-    pub pivot: Point<f64, Logical>,
-    pub eased: f64,
-    pub dim_alpha: f32,
 }
 
 impl WorkspaceEffectsState {
@@ -197,49 +186,41 @@ impl WorkspaceEffectsState {
         match dip_cfg.mode {
             WorkspaceDipMode::Velocity => {
                 let now = clock.now();
-                let cruise = if dip_cfg.cruise_hold {
-                    (0.55 * distance_factor).clamp(0.35, 1.0)
-                } else {
-                    0.0
-                };
                 match &mut self.dip {
                     Some(DipRuntime::Velocity {
-                        cruise_floor,
+                        depth,
+                        vel,
                         last_time,
-                        ..
+                        switch_start,
+                        switch_from,
+                        switch_to,
+                        distance_factor: df,
+                        released,
                     }) => {
-                        *cruise_floor = (*cruise_floor).max(cruise);
+                        if !dip_cfg.cruise_hold {
+                            *depth = 0.0;
+                            *vel = 0.0;
+                        }
                         *last_time = now;
+                        *switch_start = Some(now);
+                        *switch_from = from_idx;
+                        *switch_to = to_idx;
+                        *df = (*df).max(distance_factor);
+                        *released = false;
                     }
                     _ => {
                         self.dip = Some(DipRuntime::Velocity {
                             depth: 0.0,
                             vel: 0.0,
                             last_time: now,
-                            last_idx: from_idx,
-                            cruise_floor: cruise,
+                            switch_start: Some(now),
+                            switch_from: from_idx,
+                            switch_to: to_idx,
+                            distance_factor,
+                            released: false,
                         });
                     }
                 }
-            }
-            WorkspaceDipMode::Impulse => {
-                let base_anim = dip_cfg.anim.unwrap_or(niri_config::Animation {
-                    off: false,
-                    kind: niri_config::animations::Kind::Spring(
-                        niri_config::animations::SpringParams {
-                            damping_ratio: 0.78,
-                            stiffness: 480,
-                            epsilon: 0.0005,
-                        },
-                    ),
-                });
-                // If already dipped with `cruise_hold` during chained switches, restart cleanly
-                // from peak without jerking back to 0.
-                let anim = impulse_spring(clock, 0., 1., base_anim, dip_cfg.duration_ms);
-                self.dip = Some(DipRuntime::Impulse {
-                    anim,
-                    distance_factor,
-                });
             }
             WorkspaceDipMode::Sync => {
                 if dip_cfg.anim.is_none() {
@@ -248,7 +229,6 @@ impl WorkspaceEffectsState {
                 }
                 let current = match &self.dip {
                     Some(DipRuntime::TwoPhase { anim, .. }) => anim.clamped_value(),
-                    Some(DipRuntime::Impulse { anim, .. }) => anim.value().clamp(0., 1.),
                     Some(DipRuntime::Velocity { depth, .. }) => depth.clamp(0., 1.),
                     None => 0.,
                 };
@@ -279,8 +259,11 @@ impl WorkspaceEffectsState {
                 depth: 0.0,
                 vel: 0.0,
                 last_time: clock.now(),
-                last_idx: current_idx,
-                cruise_floor: 0.0,
+                switch_start: None,
+                switch_from: current_idx,
+                switch_to: current_idx,
+                distance_factor: 1.0,
+                released: false,
             });
         }
     }
@@ -331,7 +314,6 @@ impl WorkspaceEffectsState {
         // Advance active dip runtime.
         let finish_dip = match &mut self.dip {
             None => false,
-            Some(DipRuntime::Impulse { anim, .. }) => anim.is_done(),
             Some(DipRuntime::TwoPhase {
                 phase,
                 anim,
@@ -364,8 +346,11 @@ impl WorkspaceEffectsState {
                 depth,
                 vel,
                 last_time,
-                last_idx,
-                cruise_floor,
+                switch_start,
+                switch_from,
+                switch_to,
+                distance_factor,
+                released,
             }) => {
                 if clock.should_complete_instantly() {
                     true
@@ -373,50 +358,102 @@ impl WorkspaceEffectsState {
                     let dt = now.saturating_sub(*last_time).as_secs_f64().clamp(0., 0.05);
                     *last_time = now;
 
-                    // Target depth combines real-time velocity + fractional displacement (for
-                    // slow touchpad drags) + cruise floor during active chained switches.
-                    let speed = self.last_switch_velocity.abs();
-                    let frac = (render_idx - render_idx.round()).abs() * 2.0;
-                    let vel_target = (speed * 0.42).tanh();
-                    let target = if is_gesture {
-                        (frac.powf(0.85) * 0.75 + vel_target * 0.45).clamp(0., 1.15)
-                    } else if is_switch_active {
-                        let base = vel_target.max(frac * 0.85);
-                        if dip_cfg.cruise_hold && frac > 0.08 {
-                            base.max(*cruise_floor)
-                        } else {
-                            *cruise_floor *= (-dt * 10.0).exp();
-                            base
-                        }
-                    } else {
-                        *cruise_floor = 0.;
-                        0.0
-                    };
-                    *last_idx = render_idx;
-
-                    // Spring-damper parameters (respect custom user spring if configured).
-                    let (stiffness, damping_ratio) = match dip_cfg.anim.map(|a| a.kind) {
+                    // Spring-damper parameters: respect custom user spring, and when `duration-ms`
+                    // is configured (either standalone/with curve, or alongside `spring`), scale
+                    // natural frequency so each half-phase settles crisply within `duration-ms`
+                    // while preserving the configured damping ratio.
+                    let (base_stiffness, damping_ratio) = match dip_cfg.anim.map(|a| a.kind) {
                         Some(niri_config::animations::Kind::Spring(p)) => (
-                            f64::from(p.stiffness).clamp(60., 3000.),
+                            f64::from(p.stiffness).clamp(20., 5000.),
                             p.damping_ratio.clamp(0.3, 2.0),
                         ),
-                        _ => (260.0, 0.86),
+                        _ => (260.0, 0.92),
+                    };
+                    let effective_duration_ms = dip_cfg.duration_ms.or_else(|| {
+                        match dip_cfg.anim.map(|a| a.kind) {
+                            Some(niri_config::animations::Kind::Easing(p)) => Some(p.duration_ms),
+                            _ => None,
+                        }
+                    });
+                    let target_total_secs =
+                        effective_duration_ms.map(|ms| (f64::from(ms) / 1000.0).clamp(0.02, 10.0));
+                    let stiffness = if let Some(total_s) = target_total_secs {
+                        // Two half-phases (dip + return) fit inside `total_s` cleanly so the zoom
+                        // finishes returning to 1.0 right before `workspace-switch`'s rebound tail.
+                        let half_s = (total_s * 0.5).max(0.015);
+                        let wn = 4.2 / (damping_ratio * half_s);
+                        (wn * wn).clamp(15.0, 16000.0)
+                    } else {
+                        base_stiffness
                     };
                     let damping = 2.0 * damping_ratio * stiffness.sqrt();
 
-                    // Semi-implicit Euler sub-stepping at <= 2ms for rock-solid numerical
-                    // stability.
-                    let steps = ((dt / 0.002).ceil() as u32).max(1);
+                    let target = if is_gesture {
+                        *switch_start = None;
+                        *released = false;
+                        let speed = self.last_switch_velocity.abs();
+                        let frac = (render_idx - render_idx.round()).abs() * 2.0;
+                        let vel_target = (speed * 0.42).tanh();
+                        (frac.powf(0.85) * 0.75 + vel_target * 0.45).clamp(0., 1.15)
+                    } else if let Some(start_t) = *switch_start {
+                        let elapsed = now.saturating_sub(start_t).as_secs_f64();
+                        let peak_pos = dip_cfg.peak_position.clamp(0.15, 0.85);
+                        let hold_secs = if let Some(total_s) = target_total_secs {
+                            total_s * peak_pos
+                        } else if let Some(anim) = switch_anim {
+                            let anim_dur = anim.duration().as_secs_f64();
+                            if anim_dur > 1e-4 {
+                                (anim_dur * peak_pos).clamp(0.05, 0.45)
+                            } else {
+                                (2.1 / (damping_ratio * stiffness.sqrt())).clamp(0.05, 0.35)
+                            }
+                        } else {
+                            (2.1 / (damping_ratio * stiffness.sqrt())).clamp(0.05, 0.35)
+                        };
+
+                        // Latch release once the dip hold window finishes or (when no explicit
+                        // duration override is active) once primary forward travel reaches the
+                        // target workspace, so underdamped `workspace-switch` overshoot never
+                        // causes a stuttery mid-flight re-dip.
+                        let span = *switch_to - *switch_from;
+                        let arrived_early = target_total_secs.is_none()
+                            && span.abs() > 1e-4
+                            && ((render_idx - *switch_from) / span >= 0.88
+                                || self.last_switch_velocity * span.signum() <= 0.0);
+
+                        if elapsed >= hold_secs || arrived_early {
+                            *released = true;
+                        }
+
+                        if *released {
+                            0.0
+                        } else {
+                            (*distance_factor).clamp(0.5, 1.35)
+                        }
+                    } else {
+                        0.0
+                    };
+
+                    // Semi-implicit Euler sub-stepping with stability bound wn * h <= 0.12.
+                    let max_h = (0.12 / stiffness.sqrt()).min(0.002);
+                    let steps = ((dt / max_h).ceil() as u32).clamp(1, 160);
                     let h = dt / f64::from(steps);
                     for _ in 0..steps {
                         let acc = stiffness * (target - *depth) - damping * (*vel);
                         *vel += acc * h;
                         *depth += *vel * h;
                     }
-                    // Allow subtle spring rebound overshoot near 0 when returning, clamped safely.
-                    *depth = depth.clamp(-0.08, 1.35);
+                    // Keep return monotonic unless user explicitly configured an underdamped
+                    // custom spring (`damping_ratio < 0.85`).
+                    let min_depth = if damping_ratio < 0.85 { -0.06 } else { 0.0 };
+                    *depth = depth.clamp(min_depth, 1.35);
 
-                    !is_switch_active && depth.abs() < 0.0015 && vel.abs() < 0.01
+                    let hold_done = *released || switch_start.is_none();
+                    !is_gesture
+                        && hold_done
+                        && (!is_switch_active || target_total_secs.is_some())
+                        && depth.abs() < 0.0015
+                        && vel.abs() < 0.015
                 }
             }
         };
@@ -443,10 +480,6 @@ impl WorkspaceEffectsState {
 
         let raw = match &self.dip {
             Some(DipRuntime::Velocity { depth, .. }) => *depth,
-            Some(DipRuntime::Impulse {
-                anim,
-                distance_factor,
-            }) => anim.value() * (*distance_factor),
             Some(DipRuntime::TwoPhase {
                 anim,
                 distance_factor,
@@ -505,56 +538,5 @@ impl WorkspaceEffectsState {
         // rebound.
         let factor = (1. - dip_cfg.strength * depth).clamp(0.15, 1.06);
         base_zoom * factor
-    }
-
-    /// Computes Engine A (zero-FBO) 2.5D transform for a workspace, supporting hinge pivot,
-    /// distance curve, and depth dimming.
-    pub fn engine_a_transform(
-        geo: Rectangle<f64, Logical>,
-        out_h: f64,
-        cfg: WorkspaceSwitch3D,
-        effect_weight: f64,
-        layer_parallax_scale: f64,
-    ) -> Option<Workspace3DEngineATransform> {
-        if !cfg.enabled
-            || cfg.style.uses_perspective_shader()
-            || effect_weight <= 1e-4
-            || out_h <= 0.
-        {
-            return None;
-        }
-        if cfg.depth >= 1. && cfg.squash >= 1. && cfg.dim <= 0.001 && cfg.parallax <= 0.001 {
-            return None;
-        }
-
-        let center_y = geo.loc.y + geo.size.h * 0.5;
-        let signed_dist = (center_y - out_h * 0.5) / out_h;
-        let distance = signed_dist.abs();
-
-        let t = (distance / cfg.radius.max(f64::EPSILON)).clamp(0., 1.);
-        let eased = t.powf(cfg.curve_power.max(0.)) * effect_weight;
-
-        // Layer parallax modulates effective depth subtly across wallpaper / tiling / floating.
-        let eff_depth = (1. - (1. - cfg.depth) * eased * layer_parallax_scale).clamp(0.05, 1.25);
-        let eff_squash = (1. - (1. - cfg.squash) * eased).clamp(0.05, 1.0);
-
-        let pivot_y = match cfg.pivot {
-            WorkspaceSwitch3DPivot::Center => center_y,
-            WorkspaceSwitch3DPivot::Hinge => {
-                // Upper workspaces anchor near their bottom edge; lower workspaces anchor near
-                // their top edge so the boundary between adjacent workspaces stays tight!
-                let bias = (signed_dist * 2.0).clamp(-1.0, 1.0);
-                center_y - bias * (geo.size.h * 0.5)
-            }
-        };
-        let pivot = Point::from((geo.loc.x + geo.size.w * 0.5, pivot_y));
-        let dim_alpha = (cfg.dim * eased as f32).clamp(0., 0.85);
-
-        Some(Workspace3DEngineATransform {
-            scale: Scale::from((eff_depth, eff_depth * eff_squash)),
-            pivot,
-            eased,
-            dim_alpha,
-        })
     }
 }

@@ -13,8 +13,6 @@ pub enum WorkspaceDipMode {
     /// Velocity-coupled spring camera zoom: seamlessly unifies gestures, single switches, and
     /// rapid chained switches with cruise-hold.
     Velocity,
-    /// Single-phase analytical impulse spring (or independent easing) with zero turnaround kink.
-    Impulse,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,9 +23,9 @@ pub struct WorkspaceDip {
     /// Independent dip animation timing.
     ///
     /// When `None` in `Sync` mode, the dip follows the workspace switch animation/gesture
-    /// progress. When set (or in `Impulse` / `Velocity` mode), drives the dip's own dynamics.
+    /// progress. When set (or in `Velocity` mode), drives the dip's own dynamics.
     pub anim: Option<Animation>,
-    /// Optional total duration override in ms (also time-scales `Spring` curves).
+    /// Optional total duration override in ms (also time-scales `Spring` and `Velocity` dynamics).
     pub duration_ms: Option<u32>,
     /// Extra depth multiplier for multi-workspace jumps (`0.0` = disabled).
     pub distance_boost: f64,
@@ -266,40 +264,17 @@ where
 
 #[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceSwitch3DStyle {
-    /// Engine A (zero-FBO): classic depth + squash recession (backward-compatible default).
+    /// Seamless 90-degree vertical 3D cube.
     #[default]
-    Depth,
-    /// Engine A (zero-FBO): depth + hinge pivot + 3-layer parallax + depth dimming.
-    Parallax,
-    /// Engine B (true 3D perspective shader): vertical 3D cylinder carousel.
-    Carousel,
-    /// Engine B (true 3D perspective shader): seamless 90-degree vertical 3D cube.
     Cube,
-    /// Engine B (true 3D perspective shader): layered VisionOS/iOS depth deck.
-    Cards,
-    /// Engine B (true 3D perspective shader): velocity-coupled gyroscopic tilt slide.
+    /// Velocity-coupled gyroscopic tilt slide.
     TiltSlide,
-    /// Engine B (true 3D perspective shader): symmetric book/page fold.
+    /// Symmetric book/page fold along the shared seam.
     Fold,
-}
-
-impl WorkspaceSwitch3DStyle {
-    pub fn uses_perspective_shader(self) -> bool {
-        matches!(
-            self,
-            Self::Carousel | Self::Cube | Self::Cards | Self::TiltSlide | Self::Fold
-        )
-    }
-}
-
-#[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum WorkspaceSwitch3DPivot {
-    /// Anchor upper workspaces on their bottom edge and lower ones on their top edge so
-    /// adjacent workspaces stay tightly connected without tearing black gaps.
-    #[default]
-    Hinge,
-    /// Legacy behavior: anchor each workspace at its own center.
-    Center,
+    /// 3D pendulum fan wheel: workspaces sweep along a giant arc with Z-axis roll and 3D tilt.
+    Fan,
+    /// Horizontal Y-axis 3D revolving swivel stage with curved panoramic wrap.
+    Swivel,
 }
 
 #[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -309,28 +284,22 @@ pub enum WorkspaceCubeSide {
     Inside,
 }
 
-/// 3D depth & perspective effect for workspace switches.
+/// True 3D perspective shader effects for workspace switches.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorkspaceSwitch3D {
     pub enabled: bool,
     pub style: WorkspaceSwitch3DStyle,
     /// Scale applied to workspaces at full "distance": 1.0 = no shrink, 0.0 = shrink to nothing.
     pub depth: f64,
-    /// Extra vertical squash for far workspaces (Engine A 2D approximation): 1.0 = none.
-    pub squash: f64,
     /// Distance (in screen heights) over which the effect ramps from none to full.
     pub radius: f64,
     /// Exponent of the ramp curve: 1.0 = linear, higher = effect concentrated near the edges.
     pub curve_power: f64,
-    /// Anchor pivot for Engine A scaling (`hinge` eliminates inter-workspace gap tearing).
-    pub pivot: WorkspaceSwitch3DPivot,
-    /// Multi-layer parallax strength (wallpaper / tiling / floating) in Engine A (`0..1`).
-    pub parallax: f64,
     /// Compresses inter-workspace gap during switches (`0..1`).
     pub gap_compression: f64,
-    /// Maximum 3D X-axis tilt angle in degrees for Engine B (`0..85`).
+    /// Maximum 3D rotation angle in degrees (`0..85`).
     pub angle: f64,
-    /// Virtual camera field of view in degrees for Engine B (`15..110`).
+    /// Virtual camera field of view in degrees (`15..110`).
     pub fov: f64,
     /// Cube face orientation for `style "cube"`.
     pub cube_side: WorkspaceCubeSide,
@@ -344,8 +313,6 @@ pub struct WorkspaceSwitch3D {
     pub sheen: f32,
     /// Dynamic rounded corner radius during 3D switches; smoothly returns to 0 at rest.
     pub corner_radius: f32,
-    /// Workspace shadow opacity during 3D switches (`0..1`).
-    pub shadow_opacity: f32,
     /// Keep windows currently moving between workspaces un-squashed in the foreground.
     pub exempt_moving_windows: bool,
     /// Couple edge rubber-band bounce into a subtle 3D tilt impulse.
@@ -356,13 +323,10 @@ impl Default for WorkspaceSwitch3D {
     fn default() -> Self {
         Self {
             enabled: false,
-            style: WorkspaceSwitch3DStyle::Depth,
+            style: WorkspaceSwitch3DStyle::Cube,
             depth: 0.6,
-            squash: 0.8,
             radius: 1.0,
             curve_power: 1.5,
-            pivot: WorkspaceSwitch3DPivot::Hinge,
-            parallax: 0.0,
             gap_compression: 0.0,
             angle: 32.0,
             fov: 45.0,
@@ -372,7 +336,6 @@ impl Default for WorkspaceSwitch3D {
             fade: 0.0,
             sheen: 0.0,
             corner_radius: 0.0,
-            shadow_opacity: 0.0,
             exempt_moving_windows: true,
             bounce_3d: true,
         }
@@ -393,20 +356,11 @@ impl MergeWith<WorkspaceSwitch3DPart> for WorkspaceSwitch3D {
         if let Some(depth) = part.depth {
             self.depth = depth.0.clamp(0., 1.);
         }
-        if let Some(squash) = part.squash {
-            self.squash = squash.0.clamp(0., 1.);
-        }
         if let Some(radius) = part.radius {
             self.radius = radius.0.max(0.);
         }
         if let Some(curve_power) = part.curve_power {
             self.curve_power = curve_power.0.max(0.);
-        }
-        if let Some(pivot) = part.pivot {
-            self.pivot = pivot;
-        }
-        if let Some(parallax) = part.parallax {
-            self.parallax = parallax.0.clamp(0., 1.);
         }
         if let Some(gap_compression) = part.gap_compression {
             self.gap_compression = gap_compression.0.clamp(0., 1.);
@@ -435,9 +389,6 @@ impl MergeWith<WorkspaceSwitch3DPart> for WorkspaceSwitch3D {
         if let Some(corner_radius) = part.corner_radius {
             self.corner_radius = (corner_radius.0 as f32).clamp(0., 128.);
         }
-        if let Some(shadow_opacity) = part.shadow_opacity {
-            self.shadow_opacity = (shadow_opacity.0 as f32).clamp(0., 1.);
-        }
         if let Some(exempt) = part.exempt_moving_windows {
             self.exempt_moving_windows = exempt.0;
         }
@@ -453,11 +404,8 @@ pub struct WorkspaceSwitch3DPart {
     pub on: bool,
     pub style: Option<WorkspaceSwitch3DStyle>,
     pub depth: Option<FloatOrInt<0, 1>>,
-    pub squash: Option<FloatOrInt<0, 1>>,
     pub radius: Option<FloatOrInt<0, 10000>>,
     pub curve_power: Option<FloatOrInt<0, 10000>>,
-    pub pivot: Option<WorkspaceSwitch3DPivot>,
-    pub parallax: Option<FloatOrInt<0, 1>>,
     pub gap_compression: Option<FloatOrInt<0, 1>>,
     pub angle: Option<FloatOrInt<0, 85>>,
     pub fov: Option<FloatOrInt<15, 110>>,
@@ -467,7 +415,6 @@ pub struct WorkspaceSwitch3DPart {
     pub fade: Option<FloatOrInt<0, 1>>,
     pub sheen: Option<FloatOrInt<0, 1>>,
     pub corner_radius: Option<FloatOrInt<0, 128>>,
-    pub shadow_opacity: Option<FloatOrInt<0, 1>>,
     pub exempt_moving_windows: Option<Flag>,
     pub bounce_3d: Option<Flag>,
 }
@@ -500,20 +447,11 @@ where
                 "depth" => {
                     part.depth = Some(parse_arg_node("depth", child, ctx)?);
                 }
-                "squash" => {
-                    part.squash = Some(parse_arg_node("squash", child, ctx)?);
-                }
                 "radius" => {
                     part.radius = Some(parse_arg_node("radius", child, ctx)?);
                 }
                 "curve-power" => {
                     part.curve_power = Some(parse_arg_node("curve-power", child, ctx)?);
-                }
-                "pivot" => {
-                    part.pivot = Some(parse_arg_node("pivot", child, ctx)?);
-                }
-                "parallax" => {
-                    part.parallax = Some(parse_arg_node("parallax", child, ctx)?);
                 }
                 "gap-compression" => {
                     part.gap_compression = Some(parse_arg_node("gap-compression", child, ctx)?);
@@ -541,9 +479,6 @@ where
                 }
                 "corner-radius" => {
                     part.corner_radius = Some(parse_arg_node("corner-radius", child, ctx)?);
-                }
-                "shadow-opacity" => {
-                    part.shadow_opacity = Some(parse_arg_node("shadow-opacity", child, ctx)?);
                 }
                 "exempt-moving-windows" => {
                     part.exempt_moving_windows = Some(Flag::decode_node(child, ctx)?);
@@ -579,8 +514,8 @@ mod tests {
         let parsed = crate::Config::parse_mem(config).unwrap();
         let ws3d = parsed.layout.workspace_switch_3d;
         assert!(!ws3d.enabled);
+        assert_eq!(ws3d.style, WorkspaceSwitch3DStyle::Cube);
         assert_eq!(ws3d.depth, 0.6);
-        assert_eq!(ws3d.squash, 0.8);
         assert_eq!(ws3d.radius, 1.0);
         assert_eq!(ws3d.curve_power, 1.5);
     }
@@ -591,12 +526,10 @@ mod tests {
             layout {
                 workspace-switch-3d {
                     on
-                    style "carousel"
+                    style "swivel"
                     depth 0.4
-                    squash 0.7
                     radius 2.5
                     curve-power 3
-                    pivot "hinge"
                     angle 36
                     fov 48
                     dim 0.35
@@ -608,9 +541,8 @@ mod tests {
         let parsed = crate::Config::parse_mem(config).unwrap();
         let ws3d = parsed.layout.workspace_switch_3d;
         assert!(ws3d.enabled);
-        assert_eq!(ws3d.style, WorkspaceSwitch3DStyle::Carousel);
+        assert_eq!(ws3d.style, WorkspaceSwitch3DStyle::Swivel);
         assert_eq!(ws3d.depth, 0.4);
-        assert_eq!(ws3d.squash, 0.7);
         assert_eq!(ws3d.radius, 2.5);
         assert_eq!(ws3d.curve_power, 3.0);
         assert_eq!(ws3d.angle, 36.0);
@@ -618,6 +550,49 @@ mod tests {
         assert_eq!(ws3d.dim, 0.35);
         assert_eq!(ws3d.sheen, 0.15);
         assert_eq!(ws3d.corner_radius, 18.0);
+    }
+
+    #[test]
+    fn workspace_switch_3d_fan_and_removed_styles() {
+        let ok = crate::Config::parse_mem(
+            r#"
+            layout {
+                workspace-switch-3d {
+                    on
+                    style "fan"
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            ok.layout.workspace_switch_3d.style,
+            WorkspaceSwitch3DStyle::Fan
+        );
+
+        for removed in ["depth", "parallax", "cards", "carousel", "portal"] {
+            let cfg = format!("layout {{\n workspace-switch-3d {{\n style \"{removed}\"\n }}\n}}");
+            assert!(
+                crate::Config::parse_mem(&cfg).is_err(),
+                "style `{removed}` should be rejected"
+            );
+        }
+        for removed_node in [
+            "squash 0.5",
+            r#"pivot "hinge""#,
+            "parallax 0.2",
+            "shadow-opacity 0.5",
+        ] {
+            let cfg = format!("layout {{\n workspace-switch-3d {{\n {removed_node}\n }}\n}}");
+            assert!(
+                crate::Config::parse_mem(&cfg).is_err(),
+                "node `{removed_node}` should be rejected"
+            );
+        }
+        assert!(crate::Config::parse_mem(
+            "layout {\n workspace-dip {\n mode \"impulse\"\n }\n}"
+        )
+        .is_err());
     }
 
     #[test]

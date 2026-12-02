@@ -28,12 +28,18 @@ niri_render_elements! {
 /// Computed 3D perspective pose for one workspace rendered via `workspace_3d.frag`.
 #[derive(Debug, Clone, Copy)]
 pub struct Workspace3DPose {
+    /// Workspace center X relative to the output center (logical px, `+x` right).
+    pub center_x: f64,
     /// Workspace center Y relative to the output center (logical px, `+y` down).
     pub center_y: f64,
     /// Workspace center Z offset relative to projection plane (logical px, `+z` recedes).
     pub z_offset: f64,
     /// Rotation around horizontal X axis in radians.
     pub rotate_x: f64,
+    /// Rotation around vertical Y axis in radians.
+    pub rotate_y: f64,
+    /// In-plane roll around Z axis in radians.
+    pub rotate_z: f64,
     /// Virtual camera focal length in logical px.
     pub focal: f64,
     /// Additional 2D plane scale (e.g., workspace dip zoom / depth scale).
@@ -66,8 +72,9 @@ pub fn compute_workspace_3d_pose(
     dip_corner_radius: f32,
     effect_weight: f64,
 ) -> Option<Workspace3DPose> {
+    let w = view_size.w;
     let h = view_size.h;
-    if h <= 1. || effect_weight <= 1e-4 {
+    if w <= 1. || h <= 1. || effect_weight <= 1e-4 {
         return None;
     }
 
@@ -136,9 +143,12 @@ pub fn compute_workspace_3d_pose(
             let sheen = cfg.sheen * (phi.sin().abs() as f32);
 
             Some(Workspace3DPose {
+                center_x: 0.0,
                 center_y,
                 z_offset,
                 rotate_x,
+                rotate_y: 0.0,
+                rotate_z: 0.0,
                 focal,
                 ws_scale: [zoom as f32, zoom as f32],
                 corner_radius,
@@ -147,92 +157,6 @@ pub fn compute_workspace_3d_pose(
                 alpha,
                 sort_z: z_offset,
             })
-        }
-        WorkspaceSwitch3DStyle::Carousel => {
-            // Vertical 3D cylinder carousel: upper leans back, center faces viewer, lower rolls in.
-            let theta = (diff.clamp(-1.35, 1.35) * max_angle) + bounce_tilt;
-            let cyl_r = (stride / max_angle.max(0.25)).min(h * 1.8);
-            let arc_y = if max_angle > 0.02 {
-                cyl_r * theta.sin()
-            } else {
-                diff * stride
-            };
-            // Blend arc spacing with linear stride so workspaces remain well-spaced even at high
-            // angles.
-            let center_y = (arc_y * 0.65 + diff * stride * 0.35) + bounce_offset_y * 0.6;
-            let depth_scale = (1.0 - (1.0 - cfg.depth) * eased) * zoom;
-            let z_offset = cyl_r * (1.0 - theta.cos()).max(0.0) * 0.75
-                + (1.0 - depth_scale).max(0.0) * h * 0.35;
-
-            let dim = (cfg.dim * eased as f32).clamp(0., 0.85);
-            let alpha = (1.0 - cfg.fade * eased as f32).clamp(0.05, 1.0);
-            let sheen = cfg.sheen * (theta.sin().abs() as f32);
-
-            Some(Workspace3DPose {
-                center_y,
-                z_offset,
-                rotate_x: theta,
-                focal,
-                ws_scale: [depth_scale as f32, depth_scale as f32],
-                corner_radius,
-                dim,
-                sheen,
-                alpha,
-                sort_z: z_offset + diff.abs() * 10.0,
-            })
-        }
-        WorkspaceSwitch3DStyle::Cards => {
-            // VisionOS/iOS depth deck: upper/leaving workspace recedes into Z-depth and dims,
-            // while the incoming lower workspace glides cleanly up over the foreground.
-            if diff <= 0.0 {
-                // Current or outgoing (receding into depth behind incoming card).
-                let p = (-diff).clamp(0.0, 1.5);
-                let pe = p.min(1.0).powf(cfg.curve_power.max(0.1)) * effect_weight;
-                let depth_scale = (1.0 - (1.0 - cfg.depth) * pe) * zoom;
-                let center_y = -p * h * 0.14 * zoom + bounce_offset_y * 0.6;
-                let z_offset = pe * h * 0.48;
-                let rotate_x = -(max_angle * 0.45 * pe) + bounce_tilt;
-                let dim = (cfg.dim * pe as f32).clamp(0., 0.85);
-                let alpha = (1.0 - cfg.fade * pe as f32).clamp(0.05, 1.0);
-                let sheen = cfg.sheen * (pe as f32 * 0.5);
-
-                Some(Workspace3DPose {
-                    center_y,
-                    z_offset,
-                    rotate_x,
-                    focal,
-                    ws_scale: [depth_scale as f32, depth_scale as f32],
-                    corner_radius,
-                    dim,
-                    sheen,
-                    alpha,
-                    // Always behind the incoming foreground workspace.
-                    sort_z: 1000.0 + z_offset,
-                })
-            } else {
-                // Incoming foreground card sliding smoothly up from below.
-                let p = diff.clamp(0.0, 1.5);
-                let pe = p.min(1.0).powf(cfg.curve_power.max(0.1)) * effect_weight;
-                let center_y = diff * (h * zoom + base_gap * 0.5) + bounce_offset_y * 0.6;
-                let rotate_x = (max_angle * 0.25 * pe) + bounce_tilt;
-                let z_offset = (1.0 - zoom).max(0.0) * h * 0.25;
-                let dim = (cfg.dim * 0.25 * pe as f32).clamp(0., 0.6);
-                let alpha = (1.0 - cfg.fade * 0.35 * pe as f32).clamp(0.1, 1.0);
-                let sheen = cfg.sheen * (pe as f32);
-
-                Some(Workspace3DPose {
-                    center_y,
-                    z_offset,
-                    rotate_x,
-                    focal,
-                    ws_scale: [zoom as f32, zoom as f32],
-                    corner_radius,
-                    dim,
-                    sheen,
-                    alpha,
-                    sort_z: diff * 10.0,
-                })
-            }
         }
         WorkspaceSwitch3DStyle::TiltSlide => {
             // Velocity-coupled gyroscopic slide: tilt angle tracks real-time switch velocity!
@@ -247,9 +171,12 @@ pub fn compute_workspace_3d_pose(
             let sheen = cfg.sheen * (theta.sin().abs() as f32 * 1.4).min(1.0);
 
             Some(Workspace3DPose {
+                center_x: 0.0,
                 center_y,
                 z_offset,
                 rotate_x: theta,
+                rotate_y: 0.0,
+                rotate_z: 0.0,
                 focal,
                 ws_scale: [depth_scale as f32, depth_scale as f32],
                 corner_radius,
@@ -280,9 +207,12 @@ pub fn compute_workspace_3d_pose(
             let sheen = cfg.sheen * (fold_angle.sin().abs() as f32);
 
             Some(Workspace3DPose {
+                center_x: 0.0,
                 center_y,
                 z_offset,
                 rotate_x: -fold_angle,
+                rotate_y: 0.0,
+                rotate_z: 0.0,
                 focal,
                 ws_scale: [zoom as f32, zoom as f32],
                 corner_radius,
@@ -292,7 +222,81 @@ pub fn compute_workspace_3d_pose(
                 sort_z: z_offset,
             })
         }
-        WorkspaceSwitch3DStyle::Depth | WorkspaceSwitch3DStyle::Parallax => None,
+        WorkspaceSwitch3DStyle::Fan => {
+            // 3D pendulum fan wheel: workspaces sweep along a giant arc below the screen with
+            // Z-axis roll plus subtle 3D pitch/yaw depth, naturally echoing spring settle bounce.
+            if diff.abs() >= 1.55 {
+                return None;
+            }
+            let clamped = diff.clamp(-1.35, 1.35);
+            let roll = clamped * (max_angle * 0.62).min(0.65);
+            let gap_k = 1.0 - cfg.gap_compression.clamp(0., 1.) * 0.65;
+            let fan_r = (w * 0.72 + h * 1.05) * (0.72 + 0.28 * gap_k);
+            let center_x = fan_r * roll.sin() * zoom;
+            let center_y =
+                fan_r * (1.0 - roll.cos()) * zoom + clamped * h * 0.14 * zoom + bounce_offset_y * 0.5;
+            let depth_scale = (1.0 - (1.0 - cfg.depth) * 0.42 * eased) * zoom;
+            let z_offset = eased * h * 0.34
+                + (1.0 - roll.cos()).max(0.0) * h * 0.25
+                + (1.0 - zoom).max(0.0) * focal * 0.35;
+            let rotate_x = -(eased * max_angle * 0.28) + bounce_tilt;
+            let rotate_y = clamped * max_angle * 0.30;
+            let dim = (cfg.dim * eased as f32 * 0.70).clamp(0., 0.85);
+            let alpha = (1.0 - cfg.fade * eased as f32).clamp(0.05, 1.0);
+            let sheen = cfg.sheen * ((roll.sin().abs() * 1.6) as f32).min(1.0);
+
+            Some(Workspace3DPose {
+                center_x,
+                center_y,
+                z_offset,
+                rotate_x,
+                rotate_y,
+                rotate_z: roll,
+                focal,
+                ws_scale: [depth_scale as f32, depth_scale as f32],
+                corner_radius,
+                dim,
+                sheen,
+                alpha,
+                sort_z: z_offset + diff.abs() * 10.0,
+            })
+        }
+        WorkspaceSwitch3DStyle::Swivel => {
+            // Horizontal Y-axis revolving 3D stage: workspaces pivot around the vertical axis
+            // along a concave panoramic arc, facing inward toward the viewer.
+            if diff.abs() >= 1.55 {
+                return None;
+            }
+            let clamped = diff.clamp(-1.35, 1.35);
+            let yaw = clamped * max_angle * 1.15;
+            let horiz_gap = w * 0.08 * zoom * (1.0 - cfg.gap_compression.clamp(0., 1.) * 0.85);
+            let horiz_stride = w * zoom * 0.86 + horiz_gap;
+            let center_x = clamped * horiz_stride * (1.0 - 0.18 * eased);
+            let center_y = bounce_offset_y * 0.5;
+            let depth_scale = (1.0 - (1.0 - cfg.depth) * 0.45 * eased) * zoom;
+            let z_offset = (1.0 - yaw.cos()).max(0.0) * w * 0.28
+                + eased * h * 0.22
+                + (1.0 - zoom).max(0.0) * focal * 0.35;
+            let dim = (cfg.dim * eased as f32 * 0.75).clamp(0., 0.85);
+            let alpha = (1.0 - cfg.fade * eased as f32).clamp(0.05, 1.0);
+            let sheen = cfg.sheen * (yaw.sin().abs() as f32 * 1.25).min(1.0);
+
+            Some(Workspace3DPose {
+                center_x,
+                center_y,
+                z_offset,
+                rotate_x: bounce_tilt,
+                rotate_y: yaw,
+                rotate_z: 0.0,
+                focal,
+                ws_scale: [depth_scale as f32, depth_scale as f32],
+                corner_radius,
+                dim,
+                sheen,
+                alpha,
+                sort_z: z_offset + diff.abs() * 10.0,
+            })
+        }
     }
 }
 
@@ -366,9 +370,12 @@ impl Workspace3DBufferPool {
                 Uniform::new("view_origin", view_origin),
                 Uniform::new("tex_size", [tex_size.w as f32, tex_size.h as f32]),
                 Uniform::new("dest_size", [view_size.w as f32, view_size.h as f32]),
+                Uniform::new("center_x", pose.center_x as f32),
                 Uniform::new("center_y", pose.center_y as f32),
                 Uniform::new("z_offset", pose.z_offset as f32),
                 Uniform::new("rotate_x", pose.rotate_x as f32),
+                Uniform::new("rotate_y", pose.rotate_y as f32),
+                Uniform::new("rotate_z", pose.rotate_z as f32),
                 Uniform::new("focal", pose.focal as f32),
                 Uniform::new("ws_scale", pose.ws_scale),
                 Uniform::new("corner_radius", pose.corner_radius),

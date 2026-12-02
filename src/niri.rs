@@ -5101,11 +5101,9 @@ impl Niri {
 
             // Macro instead of closure to avoid borrowing push().
             macro_rules! process {
-                ($geo:expr, $pivot:expr, $depth:expr) => {{
+                ($geo:expr) => {{
                     &mut |elem| {
-                        if let Some(elem) =
-                            scale_relocate_crop(elem, output_scale, zoom, $geo, $pivot, $depth)
-                        {
+                        if let Some(elem) = scale_relocate_crop(elem, output_scale, zoom, $geo) {
                             push(elem.into());
                         }
                     }
@@ -5274,53 +5272,22 @@ impl Niri {
             }
 
             if !rendered_3d_shader {
-                let cfg3d = mon.workspace_3d_config();
-                let bg_parallax = 1.0 + cfg3d.parallax * 0.45;
-
                 for (ws, geo) in mon.workspaces_with_render_geo() {
                     let ns = Some(ws.id().get() as usize);
-                    let default_center = geo.loc + geo.size.to_point().downscale(2.);
-                    let (pivot, depth) = mon
-                        .workspace_3d_engine_a(geo, bg_parallax)
-                        .map_or((default_center, Scale::from(1.)), |tf| (tf.pivot, tf.scale));
-                    let xray_pos = XrayPos::new(geo.loc, zoom).with_3d(pivot, depth);
-                    push_popups_from_layer!(
-                        Layer::Bottom,
-                        ns,
-                        xray_pos,
-                        process!(geo, pivot, depth)
-                    );
-                    push_popups_from_layer!(
-                        Layer::Background,
-                        ns,
-                        xray_pos,
-                        process!(geo, pivot, depth)
-                    );
+                    let xray_pos = XrayPos::new(geo.loc, zoom);
+                    push_popups_from_layer!(Layer::Bottom, ns, xray_pos, process!(geo));
+                    push_popups_from_layer!(Layer::Background, ns, xray_pos, process!(geo));
                 }
 
                 mon.render_workspaces(ctx.r(), focus_ring, &mut |elem| push(elem.into()));
 
                 for (ws, geo) in mon.workspaces_with_render_geo() {
                     let ns = Some(ws.id().get() as usize);
-                    let default_center = geo.loc + geo.size.to_point().downscale(2.);
-                    let (pivot, depth) = mon
-                        .workspace_3d_engine_a(geo, bg_parallax)
-                        .map_or((default_center, Scale::from(1.)), |tf| (tf.pivot, tf.scale));
-                    let xray_pos = XrayPos::new(geo.loc, zoom).with_3d(pivot, depth);
-                    push_normal_from_layer!(
-                        Layer::Bottom,
-                        ns,
-                        xray_pos,
-                        process!(geo, pivot, depth)
-                    );
-                    push_normal_from_layer!(
-                        Layer::Background,
-                        ns,
-                        xray_pos,
-                        process!(geo, pivot, depth)
-                    );
+                    let xray_pos = XrayPos::new(geo.loc, zoom);
+                    push_normal_from_layer!(Layer::Bottom, ns, xray_pos, process!(geo));
+                    push_normal_from_layer!(Layer::Background, ns, xray_pos, process!(geo));
 
-                    process!(geo, pivot, depth)(ws.render_background());
+                    process!(geo)(ws.render_background());
                 }
             }
         }
@@ -8141,18 +8108,10 @@ fn scale_relocate_crop<E: Element>(
     output_scale: Scale<f64>,
     zoom: f64,
     ws_geo: Rectangle<f64, Logical>,
-    pivot: Point<f64, Logical>,
-    depth: Scale<f64>,
-) -> Option<CropRenderElement<RescaleRenderElement<RelocateRenderElement<RescaleRenderElement<E>>>>>
-{
+) -> Option<CropRenderElement<RelocateRenderElement<RescaleRenderElement<E>>>> {
     let ws_geo = ws_geo.to_physical_precise_round(output_scale);
     let elem = RescaleRenderElement::from_element(elem, Point::from((0, 0)), zoom);
     let elem = RelocateRenderElement::from_element(elem, ws_geo.loc, Relocate::Relative);
-
-    // Engine A: recede the whole workspace about its configured pivot (hinge or center),
-    // matching the depth transform applied to windows in `Monitor::render_workspaces`.
-    let pivot_px = pivot.to_physical_precise_round(output_scale);
-    let elem = RescaleRenderElement::from_element(elem, pivot_px, depth);
 
     CropRenderElement::from_element(elem, output_scale, ws_geo)
 }
@@ -8185,12 +8144,12 @@ niri_render_elements! {
         RescaledTile = RescaleRenderElement<TileRenderElement<R>>,
         LayerSurface = LayerSurfaceRenderElement<R>,
         RescaledLayerSurface = RescaleRenderElement<LayerSurfaceRenderElement<R>>,
-        RelocatedLayerSurface = CropRenderElement<RescaleRenderElement<RelocateRenderElement<RescaleRenderElement<
+        RelocatedLayerSurface = CropRenderElement<RelocateRenderElement<RescaleRenderElement<
             LayerSurfaceRenderElement<R>
-        >>>>,
-        RelocatedColor = CropRenderElement<RescaleRenderElement<RelocateRenderElement<RescaleRenderElement<
+        >>>,
+        RelocatedColor = CropRenderElement<RelocateRenderElement<RescaleRenderElement<
             SolidColorRenderElement
-        >>>>,
+        >>>,
         Pointer = PointerRenderElements<R>,
         Wayland = WaylandSurfaceRenderElement<R>,
         SolidColor = SolidColorRenderElement,

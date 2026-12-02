@@ -175,15 +175,92 @@ fn workspace_dip_velocity_mode_tracks_and_settles_to_idle() {
 }
 
 #[test]
+fn workspace_dip_velocity_mode_honors_duration_ms() {
+    let run_settle_frames = |duration_ms: u32, with_spring: bool| -> usize {
+        let mut options = Options {
+            layout: niri_config::Layout {
+                gaps: 0.,
+                workspace_dip: niri_config::WorkspaceDip {
+                    enabled: true,
+                    mode: niri_config::WorkspaceDipMode::Velocity,
+                    strength: 0.25,
+                    anim: Some(niri_config::Animation {
+                        off: false,
+                        kind: if with_spring {
+                            Kind::Spring(niri_config::animations::SpringParams {
+                                damping_ratio: 0.85,
+                                stiffness: 400,
+                                epsilon: 0.0001,
+                            })
+                        } else {
+                            Kind::Easing(EasingParams {
+                                duration_ms,
+                                curve: Curve::EaseOutCubic,
+                            })
+                        },
+                    }),
+                    duration_ms: if with_spring { Some(duration_ms) } else { None },
+                    cruise_hold: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Options::default()
+        };
+        options.animations.workspace_switch.0.kind = Kind::Easing(EasingParams {
+            duration_ms: 150,
+            curve: Curve::Linear,
+        });
+
+        let ops = [
+            Op::AddOutput(1),
+            Op::AddWindow {
+                params: TestWindowParams::new(1),
+            },
+            Op::MoveWindowToWorkspaceDown(false),
+            Op::CompleteAnimations,
+        ];
+        let mut layout = check_ops_with_options(options, ops);
+        layout.switch_workspace_down();
+
+        for frame in 1..=250 {
+            advance_animations(&mut layout, 16);
+            let mon = match &layout.monitor_set {
+                MonitorSet::Normal { monitors, .. } => &monitors[0],
+                MonitorSet::NoOutputs { .. } => unreachable!(),
+            };
+            if !mon.are_animations_ongoing() {
+                return frame;
+            }
+        }
+        250
+    };
+
+    let fast_easing = run_settle_frames(120, false);
+    let slow_easing = run_settle_frames(900, false);
+    assert!(
+        fast_easing + 15 < slow_easing,
+        "velocity mode must honor easing duration-ms (fast={fast_easing} frames, slow={slow_easing} frames)"
+    );
+
+    let fast_spring = run_settle_frames(120, true);
+    let slow_spring = run_settle_frames(900, true);
+    assert!(
+        fast_spring + 15 < slow_spring,
+        "velocity mode must honor spring duration-ms override (fast={fast_spring} frames, slow={slow_spring} frames)"
+    );
+}
+
+#[test]
 fn workspace_dip_guards_fullscreen_layer_until_complete() {
     let mut options = Options {
         layout: niri_config::Layout {
             gaps: 0.,
             workspace_dip: niri_config::WorkspaceDip {
                 enabled: true,
-                mode: niri_config::WorkspaceDipMode::Impulse,
+                mode: niri_config::WorkspaceDipMode::Velocity,
                 strength: 0.15,
-                duration_ms: Some(800),
+                duration_ms: Some(900),
                 ..Default::default()
             },
             ..Default::default()
@@ -206,9 +283,11 @@ fn workspace_dip_guards_fullscreen_layer_until_complete() {
     let mut layout = check_ops_with_options(options, ops);
     layout.switch_workspace_down();
 
-    // Switch finishes at 150ms, but dip runs to 800ms -> monitor must keep animating and guard
-    // fullscreen layer without blocking pointer focus transitions.
-    advance_animations(&mut layout, 200);
+    // Advance in 16ms frames past switch completion (150ms): dip is still running -> monitor must
+    // keep animating and guard fullscreen layer without blocking pointer focus transitions.
+    for _ in 0..13 {
+        advance_animations(&mut layout, 16);
+    }
     let mon = match &layout.monitor_set {
         MonitorSet::Normal { monitors, .. } => &monitors[0],
         MonitorSet::NoOutputs { .. } => unreachable!(),
@@ -218,8 +297,10 @@ fn workspace_dip_guards_fullscreen_layer_until_complete() {
     assert!(!mon.are_transitions_ongoing());
     assert!(mon.fullscreen_window_above_top_layer().is_none());
 
-    // After 800ms total, dip completes and returns to idle.
-    advance_animations(&mut layout, 700);
+    // Advance until velocity dip settles cleanly to 0-FPS idle.
+    for _ in 0..120 {
+        advance_animations(&mut layout, 16);
+    }
     let mon = match &layout.monitor_set {
         MonitorSet::Normal { monitors, .. } => &monitors[0],
         MonitorSet::NoOutputs { .. } => unreachable!(),
@@ -228,38 +309,101 @@ fn workspace_dip_guards_fullscreen_layer_until_complete() {
 }
 
 #[test]
-fn workspace_3d_hinge_pivot_anchors_edges_and_poses_cleanly() {
-    use crate::layout::workspace_effects::WorkspaceEffectsState;
+fn workspace_dip_velocity_mode_no_double_dip_on_spring_overshoot() {
+    let mut options = Options {
+        layout: niri_config::Layout {
+            gaps: 0.,
+            workspace_dip: niri_config::WorkspaceDip {
+                enabled: true,
+                mode: niri_config::WorkspaceDipMode::Velocity,
+                strength: 0.65,
+                anim: Some(niri_config::Animation {
+                    off: false,
+                    kind: Kind::Easing(EasingParams {
+                        duration_ms: 200,
+                        curve: Curve::EaseOutCubic,
+                    }),
+                }),
+                cruise_hold: true,
+                peak_position: 0.5,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Options::default()
+    };
+    // Underdamped workspace-switch spring matching user config (`damping-ratio=0.70 stiffness=650`).
+    options.animations.workspace_switch.0.kind = Kind::Spring(niri_config::animations::SpringParams {
+        damping_ratio: 0.70,
+        stiffness: 650,
+        epsilon: 0.0001,
+    });
+
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::MoveWindowToWorkspaceDown(false),
+        Op::CompleteAnimations,
+    ];
+    let mut layout = check_ops_with_options(options, ops);
+    layout.switch_workspace_down();
+
+    // Sample zoom every 16ms: after reaching its single deepest valley, zoom must rise
+    // monotonically back to 1.0 without ever re-dipping during `workspace-switch`'s overshoot tail!
+    let mut zooms = Vec::new();
+    for _ in 0..40 {
+        advance_animations(&mut layout, 16);
+        let z = match &layout.monitor_set {
+            MonitorSet::Normal { monitors, .. } => monitors[0].overview_zoom(),
+            MonitorSet::NoOutputs { .. } => unreachable!(),
+        };
+        zooms.push(z);
+    }
+
+    let (min_idx, &min_zoom) = zooms
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(b.1))
+        .unwrap();
+    assert!(min_zoom < 0.55, "expected deep dip, got {min_zoom}");
+    for pair in zooms[min_idx..].windows(2) {
+        assert!(
+            pair[1] + 1e-4 >= pair[0],
+            "velocity dip re-dipped during rebound tail: {} -> {} (all={zooms:?})",
+            pair[0],
+            pair[1]
+        );
+    }
+    // By ~256ms (frame 16), dip should already be back near 1.0 while `workspace-switch` finishes
+    // its elastic style rebound at full scale.
+    assert!(
+        zooms[16] > 0.96,
+        "expected zoom back near 1.0 for final rebound tail, got {}",
+        zooms[16]
+    );
+}
+
+#[test]
+fn workspace_3d_poses_all_five_styles_cleanly() {
     use crate::render_helpers::workspace_3d::compute_workspace_3d_pose;
 
     let cfg = niri_config::WorkspaceSwitch3D {
         enabled: true,
-        style: niri_config::WorkspaceSwitch3DStyle::Parallax,
+        style: niri_config::WorkspaceSwitch3DStyle::Cube,
         depth: 0.6,
-        squash: 0.8,
-        pivot: niri_config::WorkspaceSwitch3DPivot::Hinge,
         dim: 0.3,
+        angle: 35.0,
         ..Default::default()
     };
 
-    // Upper workspace (above center) anchors near its bottom edge; lower workspace anchors near
-    // top.
-    let upper = Rectangle::new(Point::from((0., -540.)), Size::from((1920., 1080.)));
-    let tf_up = WorkspaceEffectsState::engine_a_transform(upper, 1080., cfg, 1.0, 1.0).unwrap();
-    assert!(tf_up.pivot.y > upper.loc.y + upper.size.h * 0.75);
-    assert!(tf_up.dim_alpha > 0.05);
-
-    let lower = Rectangle::new(Point::from((0., 540.)), Size::from((1920., 1080.)));
-    let tf_down = WorkspaceEffectsState::engine_a_transform(lower, 1080., cfg, 1.0, 1.0).unwrap();
-    assert!(tf_down.pivot.y < lower.loc.y + lower.size.h * 0.25);
-
-    // Engine B cube & carousel poses produce valid non-NaN geometry across all 5 styles.
     for style in [
-        niri_config::WorkspaceSwitch3DStyle::Carousel,
         niri_config::WorkspaceSwitch3DStyle::Cube,
-        niri_config::WorkspaceSwitch3DStyle::Cards,
         niri_config::WorkspaceSwitch3DStyle::TiltSlide,
         niri_config::WorkspaceSwitch3DStyle::Fold,
+        niri_config::WorkspaceSwitch3DStyle::Fan,
+        niri_config::WorkspaceSwitch3DStyle::Swivel,
     ] {
         let mut c3d = cfg;
         c3d.style = style;
@@ -276,10 +420,56 @@ fn workspace_3d_hinge_pivot_anchors_edges_and_poses_cleanly() {
             1.0,
         )
         .expect("visible workspace should have a 3D pose");
+        assert!(pose.center_x.is_finite());
         assert!(pose.center_y.is_finite());
         assert!(pose.rotate_x.is_finite());
+        assert!(pose.rotate_y.is_finite());
+        assert!(pose.rotate_z.is_finite());
         assert!(pose.focal > 100.0);
     }
+
+    // Fan: sweeps along a diagonal arc with non-zero Z-axis roll and 3D pitch/yaw.
+    let fan_cfg = niri_config::WorkspaceSwitch3D {
+        style: niri_config::WorkspaceSwitch3DStyle::Fan,
+        ..cfg
+    };
+    let fan = compute_workspace_3d_pose(
+        1,
+        0.4,
+        2.0,
+        1.0,
+        0.0,
+        0.0,
+        Size::from((1920., 1080.)),
+        fan_cfg,
+        18.0,
+        1.0,
+    )
+    .unwrap();
+    assert!(fan.rotate_z > 0.1);
+    assert!(fan.center_x > 100.0);
+    assert!(fan.center_y > 50.0);
+
+    // Swivel: rotates around the vertical Y axis and shifts horizontally along the panoramic arc.
+    let swivel_cfg = niri_config::WorkspaceSwitch3D {
+        style: niri_config::WorkspaceSwitch3DStyle::Swivel,
+        ..cfg
+    };
+    let sw = compute_workspace_3d_pose(
+        1,
+        0.4,
+        2.0,
+        1.0,
+        0.0,
+        0.0,
+        Size::from((1920., 1080.)),
+        swivel_cfg,
+        18.0,
+        1.0,
+    )
+    .unwrap();
+    assert!(sw.center_x > 100.0);
+    assert!(sw.rotate_y > 0.1);
 }
 
 fn advance_animations(layout: &mut Layout<TestWindow>, msec: u64) {

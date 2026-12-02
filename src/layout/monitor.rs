@@ -8,7 +8,7 @@ use smithay::backend::renderer::element::utils::{
     CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement,
 };
 use smithay::output::Output;
-use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
+use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
 use super::scrolling::{Column, ColumnWidth};
@@ -17,7 +17,7 @@ use super::workspace::{
     compute_working_area, OutputId, Workspace, WorkspaceAddWindowTarget, WorkspaceId,
     WorkspaceRenderElement,
 };
-use super::workspace_effects::{Workspace3DEngineATransform, WorkspaceEffectsState};
+use super::workspace_effects::WorkspaceEffectsState;
 use super::{compute_overview_zoom, ActivateWindow, HitType, LayoutElement, Options};
 use crate::animation::{Animation, Clock};
 use crate::input::swipe_tracker::SwipeTracker;
@@ -25,7 +25,6 @@ use crate::layout::RenderLayer;
 use crate::niri_render_elements;
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::shadow::ShadowRenderElement;
-use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::workspace_3d::{compute_workspace_3d_pose, Workspace3DPose};
 use crate::render_helpers::xray::XrayPos;
 use crate::render_helpers::RenderCtx;
@@ -197,12 +196,11 @@ niri_render_elements! {
         InsertHint = CropRenderElement<InsertHintRenderElement>,
         UncroppedInsertHint = InsertHintRenderElement,
         Shadow = ShadowRenderElement,
-        SolidColor = SolidColorRenderElement,
     }
 }
 
 pub type MonitorRenderElement<R> =
-    RescaleRenderElement<RelocateRenderElement<RescaleRenderElement<MonitorInnerRenderElement<R>>>>;
+    RelocateRenderElement<RescaleRenderElement<MonitorInnerRenderElement<R>>>;
 
 impl WorkspaceSwitch {
     pub fn current_idx(&self) -> f64 {
@@ -1494,32 +1492,11 @@ impl<W: LayoutElement> Monitor<W> {
             .apply_dip_zoom(zoom, &self.options.layout.workspace_dip, depth)
     }
 
-    /// Engine A (zero-FBO) 2.5D transform for a workspace, supporting hinge pivot, parallax
-    /// depth, and dimming.
-    pub(crate) fn workspace_3d_engine_a(
-        &self,
-        geo: Rectangle<f64, Logical>,
-        layer_parallax_scale: f64,
-    ) -> Option<Workspace3DEngineATransform> {
-        if self.workspace_switch.is_none() && !self.ws_effects.is_dip_active() {
-            return None;
-        }
-        let fade = self.overview_fade();
-        WorkspaceEffectsState::engine_a_transform(
-            geo,
-            self.view_size.h,
-            self.options.layout.workspace_switch_3d,
-            fade,
-            layer_parallax_scale,
-        )
-    }
-
-    /// Returns whether Engine B (true 3D ray-plane homography perspective shader) is active for
-    /// this frame. Always `false` at rest so resting frames stay 100% zero-FBO / direct scanout.
+    /// Returns whether the true 3D ray-plane homography perspective shader is active for this
+    /// frame. Always `false` at rest so resting frames stay 100% zero-FBO / direct scanout.
     pub(crate) fn is_workspace_3d_shader_active(&self) -> bool {
         let cfg = self.options.layout.workspace_switch_3d;
         cfg.enabled
-            && cfg.style.uses_perspective_shader()
             && self.overview_fade() > 1e-4
             && (self.workspace_switch.is_some()
                 || self.ws_effects.is_dip_active()
@@ -1609,11 +1586,6 @@ impl<W: LayoutElement> Monitor<W> {
                             elem,
                             geo.loc.to_physical_precise_round(scale),
                             Relocate::Relative,
-                        );
-                        let elem = RescaleRenderElement::from_element(
-                            elem,
-                            Point::from((0, 0)),
-                            Scale::from(1.),
                         );
                         push(elem);
                     }
@@ -1947,9 +1919,6 @@ impl<W: LayoutElement> Monitor<W> {
                 let elem = RescaleRenderElement::from_element(elem, Point::default(), 1.);
                 let elem =
                     RelocateRenderElement::from_element(elem, Point::default(), Relocate::Relative);
-                // Identity depth wrapper to match the MonitorRenderElement type.
-                let elem =
-                    RescaleRenderElement::from_element(elem, Point::default(), Scale::from(1.));
                 push(elem);
             });
     }
@@ -1972,24 +1941,17 @@ impl<W: LayoutElement> Monitor<W> {
             .insert_hint_render_loc
             .filter(|_| !self.options.layout.insert_hint.off);
 
-        let scale_relocate = move |geo: Rectangle<f64, Logical>,
-                                   pivot: Point<f64, Logical>,
-                                   depth: Scale<f64>,
-                                   elem| {
+        let scale_relocate = move |geo: Rectangle<f64, Logical>, elem| {
             let elem = RescaleRenderElement::from_element(elem, Point::from((0, 0)), zoom);
-            let elem = RelocateRenderElement::from_element(
+            RelocateRenderElement::from_element(
                 elem,
                 // The offset we get from workspaces_with_render_geo() is already
                 // rounded to physical pixels, but it's in the logical coordinate
                 // space, so we need to convert it to physical.
                 geo.loc.to_physical_precise_round(scale),
                 Relocate::Relative,
-            );
-
-            RescaleRenderElement::from_element(elem, pivot.to_physical_precise_round(scale), depth)
+            )
         };
-
-        let cfg3d = self.options.layout.workspace_switch_3d;
 
         // Draw in passes for correct Z ordering during window movement between workspaces:
         // - floating windows moving between workspaces
@@ -2017,43 +1979,7 @@ impl<W: LayoutElement> Monitor<W> {
                 )
             };
 
-            // Layer parallax modulation for Engine A: floating windows float subtly closer than
-            // tiling windows, and moving windows stay un-squashed in the foreground when exempt.
-            let exempt = !cull && cfg3d.exempt_moving_windows;
-            let layer_parallax_scale = if matches!(pass, 0 | 1) {
-                1. - cfg3d.parallax * 0.35
-            } else {
-                1.
-            };
-
             for (ws, geo) in self.workspaces_with_render_geo_cull(cull) {
-                let default_center = geo.loc + geo.size.to_point().downscale(2.);
-                let tf3d = if exempt {
-                    None
-                } else {
-                    self.workspace_3d_engine_a(geo, layer_parallax_scale)
-                };
-                let (pivot, depth) =
-                    tf3d.map_or((default_center, Scale::from(1.)), |tf| (tf.pivot, tf.scale));
-
-                // Engine A depth dimming overlay pushed right above each workspace's windows.
-                if pass == 1 {
-                    if let Some(tf) = tf3d {
-                        if tf.dim_alpha > 0.002 {
-                            let dim_buf =
-                                SolidColorBuffer::new(self.view_size, [0., 0., 0., tf.dim_alpha]);
-                            let dim_elem = SolidColorRenderElement::from_buffer(
-                                &dim_buf,
-                                Point::from((0., 0.)),
-                                1.,
-                                smithay::backend::renderer::element::Kind::Unspecified,
-                            );
-                            let elem = MonitorInnerRenderElement::SolidColor(dim_elem);
-                            push(scale_relocate(geo, pivot, depth, elem));
-                        }
-                    }
-                }
-
                 // Macro instead of closure because ws and insert hint have different elem types.
                 macro_rules! push {
                     () => {{
@@ -2061,13 +1987,13 @@ impl<W: LayoutElement> Monitor<W> {
                             let elem = CropRenderElement::from_element(elem, scale, crop_bounds);
                             if let Some(elem) = elem {
                                 let elem = MonitorInnerRenderElement::from(elem);
-                                push(scale_relocate(geo, pivot, depth, elem));
+                                push(scale_relocate(geo, elem));
                             }
                         }
                     }};
                 }
 
-                let xray_pos = XrayPos::new(geo.loc, zoom).with_3d(pivot, depth);
+                let xray_pos = XrayPos::new(geo.loc, zoom);
 
                 match pass {
                     0 => {
@@ -2138,18 +2064,7 @@ impl<W: LayoutElement> Monitor<W> {
             0.0
         };
 
-        let cfg3d = self.options.layout.workspace_switch_3d;
-        let ws3d_alpha = if cfg3d.enabled
-            && !cfg3d.style.uses_perspective_shader()
-            && cfg3d.shadow_opacity > 0.001
-            && (self.workspace_switch.is_some() || self.ws_effects.is_dip_active())
-        {
-            cfg3d.shadow_opacity * (self.overview_fade() as f32)
-        } else {
-            0.0
-        };
-
-        let alpha = overview_alpha.max(dip_alpha).max(ws3d_alpha).clamp(0., 1.);
+        let alpha = overview_alpha.max(dip_alpha).clamp(0., 1.);
         if alpha <= 0.002 {
             return;
         }
@@ -2160,11 +2075,6 @@ impl<W: LayoutElement> Monitor<W> {
         let zoom = self.overview_zoom();
 
         for (ws, geo) in self.workspaces_with_render_geo() {
-            let default_center = geo.loc + geo.size.to_point().downscale(2.);
-            let (pivot, depth) = self
-                .workspace_3d_engine_a(geo, 1.0)
-                .map_or((default_center, Scale::from(1.)), |tf| (tf.pivot, tf.scale));
-
             ws.render_shadow(renderer, &mut |elem| {
                 let elem = elem.with_alpha(alpha);
                 let elem = MonitorInnerRenderElement::Shadow(elem);
@@ -2173,11 +2083,6 @@ impl<W: LayoutElement> Monitor<W> {
                     elem,
                     geo.loc.to_physical_precise_round(scale),
                     Relocate::Relative,
-                );
-                let elem = RescaleRenderElement::from_element(
-                    elem,
-                    pivot.to_physical_precise_round(scale),
-                    depth,
                 );
                 push(elem);
             });

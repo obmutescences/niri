@@ -7,13 +7,19 @@ uniform vec2 view_size;
 uniform vec2 view_origin;
 uniform vec2 tex_size;
 uniform vec2 dest_size;
-// Workspace center in screen-center coordinates (logical px; +y down).
+// Workspace center in screen-center coordinates (logical px; +x right, +y down).
+uniform float center_x;
 uniform float center_y;
 // Workspace center depth offset in logical px (+z recedes away from camera).
 uniform float z_offset;
 // 3D rotation around horizontal X axis in radians.
 // Negative tilts top edge away (+Z); positive tilts bottom edge away (+Z).
 uniform float rotate_x;
+// 3D rotation around vertical Y axis in radians.
+// Positive pushes right edge away (+Z) and swings left edge closer (-Z).
+uniform float rotate_y;
+// In-plane roll around Z axis in radians (positive rotates clockwise on screen).
+uniform float rotate_z;
 // Virtual camera focal length in logical px: (H / 2) / tan(fov / 2).
 uniform float focal;
 // Additional 2D scale applied to the workspace plane.
@@ -37,30 +43,42 @@ void main() {
     // Screen coordinates centered at output center (+x right, +y down).
     vec2 s = (niri_v_coords - 0.5) * dest_size;
 
-    float c = cos(rotate_x);
-    float sn = sin(rotate_x);
+    float cx = cos(rotate_x);
+    float sx = sin(rotate_x);
+    float cy = cos(rotate_y);
+    float sy = sin(rotate_y);
+
+    // Orthonormal plane basis after R_y(rotate_y) * R_x(rotate_x):
+    // reduces identically to pure X-axis tilt when rotate_y == 0.
+    vec3 u_axis = vec3(cy, 0.0, sy);
+    vec3 v_axis = vec3(-sy * sx, cx, cy * sx);
+    vec3 normal = vec3(-sy * cx, -sx, cy * cx);
 
     // Exact ray-plane intersection from camera O = (0, 0, -focal) along ray D = (s.x, s.y, focal)
-    // with plane passing through P_c = (0, center_y, z_offset) and normal N = (0, -sn, c).
-    float denom = focal * c - s.y * sn;
+    // with plane passing through P_c = (center_x, center_y, z_offset) and normal N.
+    vec3 ray = vec3(s.x, s.y, focal);
+    float denom = dot(ray, normal);
     if (denom <= 0.001) {
         discard;
     }
 
-    float numer = (focal + z_offset) * c - center_y * sn;
+    vec3 center_from_cam = vec3(center_x, center_y, focal + z_offset);
+    float numer = dot(center_from_cam, normal);
     float t = numer / denom;
     if (t <= 0.001) {
         discard;
     }
 
-    // 3D intersection point in camera space.
-    float x3 = t * s.x;
-    float y3 = t * s.y;
-    float z3 = (t - 1.0) * focal;
+    // 3D intersection offset from plane center P_c in camera space.
+    vec3 delta = vec3(t * s.x - center_x, t * s.y - center_y, (t - 1.0) * focal - z_offset);
 
-    // Project onto workspace plane local coordinates centered at P_c.
-    float lx = x3;
-    float ly = (y3 - center_y) * c + (z3 - z_offset) * sn;
+    // Project onto workspace plane local coordinates centered at P_c, then apply in-plane Z roll.
+    float lx0 = dot(delta, u_axis);
+    float ly0 = dot(delta, v_axis);
+    float cz = cos(rotate_z);
+    float sz = sin(rotate_z);
+    float lx = lx0 * cz + ly0 * sz;
+    float ly = -lx0 * sz + ly0 * cz;
 
     vec2 half_plane = (view_size * 0.5) * ws_scale;
     float min_ws_scale = max(min(ws_scale.x, ws_scale.y), 0.01);
@@ -82,12 +100,15 @@ void main() {
     float shade = clamp(1.0 - dim_amount, 0.05, 1.0);
     color.rgb *= shade;
 
-    // Subtle moving diagonal glass reflection sweep tied to 3D tilt angle.
+    // Subtle moving diagonal glass reflection sweep tied to 3D tilt angle (X and Y axes).
     if (sheen_strength > 0.001 && color.a > 0.001) {
         vec2 local_uv = local_px / max(view_size, vec2(1.0));
         vec2 centered = (local_uv - 0.5) * 2.0;
-        float sweep_bias = clamp(rotate_x * 1.4, -1.2, 1.2);
-        float d_beam = dot(centered - vec2(0.0, sweep_bias * 0.55), vec2(0.45, 0.89));
+        vec2 sweep_bias = vec2(
+            clamp(rotate_y * 1.4, -1.2, 1.2) * 0.55,
+            clamp(rotate_x * 1.4, -1.2, 1.2) * 0.55
+        );
+        float d_beam = dot(centered - sweep_bias, vec2(0.45, 0.89));
         float beam = exp(-(d_beam * d_beam) * 5.5);
         color.rgb = min(
             color.rgb + vec3(0.92, 0.96, 1.0) * (beam * sheen_strength * 0.24 * color.a),

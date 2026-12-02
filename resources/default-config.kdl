@@ -326,7 +326,7 @@ layout {
         // Uncomment this line to enable the dip.
         // on
 
-        // Mode: "sync" (follow switch/gesture), "velocity" (velocity-coupled spring camera), or "impulse".
+        // Mode: "sync" (follow switch/gesture) or "velocity" (velocity-coupled spring camera).
         // mode "velocity"
 
         // Dip strength, i.e. how much to zoom out at peak. Range: 0 to 1.
@@ -345,27 +345,23 @@ layout {
         // backdrop-dim 0.2
         // backdrop-parallax 1.03
 
-        // Optional independent / spring timing (spring + duration-ms can be combined).
+        // Optional timing (duration-ms scales both sync and velocity modes; can coexist with spring).
         // duration-ms 300
         // curve "ease-out-quad"
         // spring damping-ratio=0.6 stiffness=400 epsilon=0.0001
     }
 
-    // 3D depth & true perspective shader effects for workspace switches.
+    // True 3D perspective shader effects for workspace switches.
     workspace-switch-3d {
         // Uncomment this line to enable the effect.
         // on
 
-        // Style:
-        // - Engine A (zero-FBO): "depth" | "parallax"
-        // - Engine B (true 3D perspective): "carousel" | "cube" | "cards" | "tilt-slide" | "fold"
-        // style "depth"
+        // Style (true 3D perspective shader):
+        // "cube" | "tilt-slide" | "fold" | "fan" | "swivel"
+        // style "cube"
 
         // How much far workspaces shrink: 1.0 = no shrink, 0.0 = shrink to nothing.
         depth 0.6
-
-        // Extra vertical squash for far workspaces (Engine A): 1.0 = no squash, 0.0 = flat.
-        squash 0.8
 
         // Distance (in screen heights) over which the effect ramps from none to full.
         radius 1.0
@@ -373,14 +369,10 @@ layout {
         // Exponent of the ramp curve.
         curve-power 1.5
 
-        // Engine A anchor pivot: "hinge" (eliminates black gaps) | "center".
-        // pivot "hinge"
-        // Engine A multi-layer parallax (wallpaper / tiling / floating), 0..1.
-        // parallax 0.15
         // Compress inter-workspace gap during transitions (0..1).
         // gap-compression 0.5
 
-        // Engine B true 3D perspective parameters.
+        // True 3D perspective parameters.
         // angle 32
         // fov 45
         // cube-side "outside"
@@ -391,7 +383,6 @@ layout {
         // fade 0.15
         // sheen 0.12
         // corner-radius 18
-        // shadow-opacity 0.6
         // exempt-moving-windows true
         // bounce-3d true
     }
