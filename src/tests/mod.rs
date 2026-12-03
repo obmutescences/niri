@@ -8,6 +8,7 @@ mod test_input_backend;
 mod animations;
 mod binds;
 mod floating;
+mod frame_callbacks;
 mod fullscreen;
 mod layer_shell;
 mod remove_output;

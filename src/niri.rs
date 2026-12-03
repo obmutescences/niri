@@ -67,6 +67,7 @@ use smithay::reexports::wayland_protocols_wlr::screencopy::v1::server::zwlr_scre
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, DisconnectReason, GlobalId,
 };
+use smithay::reexports::wayland_server::protocol::wl_callback::WlCallback;
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
@@ -77,7 +78,7 @@ use smithay::utils::{
 use smithay::wayland::background_effect::BackgroundEffectState;
 use smithay::wayland::compositor::{
     with_states, with_surface_tree_downward, CompositorClientState, CompositorHandler,
-    CompositorState, HookId, SurfaceData, TraversalAction,
+    CompositorState, HookId, SurfaceAttributes, SurfaceData, TraversalAction,
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::DmabufState;
@@ -205,6 +206,15 @@ use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped
 
 const CLEAR_COLOR_LOCKED: [f32; 4] = [0.3, 0.1, 0.1, 1.];
 
+// Maximum pending frame callbacks allowed per surface before superseded ones are reaped.
+// Well-behaved clients wait for `done` and keep at most 1–2 callbacks queued, whereas some clients
+// (e.g., native Wayland WeChat while unmapped or during DPMS off) repeatedly submit
+// `wl_surface.frame()` without waiting, which otherwise grows `SurfaceAttributes::frame_callbacks`
+// and both sides' `wl_map` unboundedly.
+const MAX_PENDING_FRAME_CALLBACKS: usize = 4;
+const FRAME_CALLBACKS_SHRINK_THRESHOLD: usize = 64;
+const FRAME_CALLBACKS_SHRINK_TARGET: usize = 16;
+
 // We'll try to send frame callbacks at least once a second. We'll make a timer that fires once a
 // second, so with the worst timing the maximum interval between two frame callbacks for a surface
 // should be ~1.995 seconds.
@@ -281,6 +291,10 @@ pub struct Niri {
     // Cached root surface for every surface, so that we can access it in destroyed() where the
     // normal get_parent() is cleared out.
     pub root_surface: HashMap<WlSurface, WlSurface>,
+
+    // All live WlSurfaces tracked from new_surface() until destroyed(), used to bound superseded
+    // frame callbacks even on unmapped/hidden surfaces or while monitors are powered off.
+    pub live_surfaces: HashSet<WlSurface>,
 
     // Dmabuf readiness pre-commit hook for a surface.
     pub dmabuf_pre_commit_hook: HashMap<WlSurface, HookId>,
@@ -2876,6 +2890,9 @@ impl Niri {
                 Timer::from_duration(Duration::from_secs(1)),
                 |_, _, state| {
                     state.niri.send_frame_callbacks_on_fallback_timer();
+                    // Reap superseded frame callbacks even when monitors are off or surfaces are
+                    // unmapped so misbehaving clients cannot accumulate unbounded wl_callbacks.
+                    state.niri.reap_superseded_frame_callbacks();
                     // Cache maintenance must not depend on frame production:
                     // there may be no active outputs, but clients can still
                     // import and destroy buffers. Only dead entries are freed;
@@ -2960,6 +2977,7 @@ impl Niri {
             unmapped_layer_surfaces: HashSet::new(),
             mapped_layer_surfaces: HashMap::new(),
             root_surface: HashMap::new(),
+            live_surfaces: HashSet::new(),
             dmabuf_pre_commit_hook: HashMap::new(),
             blocker_cleared_tx,
             blocker_cleared_rx,
@@ -6217,6 +6235,49 @@ impl Niri {
                 FRAME_CALLBACK_THROTTLE,
                 |_, _| None,
             );
+        }
+    }
+
+    /// Reaps superseded `wl_callback`s on any live surface that has accumulated more than
+    /// `MAX_PENDING_FRAME_CALLBACKS` pending callbacks, keeping the newest callback intact so
+    /// normal throttling and DPMS-off/unmapped quiescence remain unaffected.
+    pub fn reap_superseded_frame_callbacks(&mut self) {
+        let _span = tracy_client::span!("Niri::reap_superseded_frame_callbacks");
+
+        let mut to_done: Vec<WlCallback> = Vec::new();
+        let drain_superseded = |callbacks: &mut Vec<WlCallback>, out: &mut Vec<WlCallback>| {
+            if callbacks.len() > MAX_PENDING_FRAME_CALLBACKS {
+                let drain_end = callbacks.len() - 1;
+                out.extend(callbacks.drain(..drain_end));
+            }
+            if callbacks.capacity() > FRAME_CALLBACKS_SHRINK_THRESHOLD
+                && callbacks.len() <= FRAME_CALLBACKS_SHRINK_TARGET
+            {
+                callbacks.shrink_to(FRAME_CALLBACKS_SHRINK_TARGET);
+            }
+        };
+
+        self.live_surfaces.retain(|surface| {
+            if !surface.is_alive() {
+                return false;
+            }
+            with_states(surface, |states| {
+                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                drain_superseded(&mut attrs.current().frame_callbacks, &mut to_done);
+                drain_superseded(&mut attrs.pending().frame_callbacks, &mut to_done);
+            });
+            true
+        });
+
+        if !to_done.is_empty() {
+            let time_ms = get_monotonic_time().as_millis() as u32;
+            trace!(
+                count = to_done.len(),
+                "reaping superseded frame callbacks"
+            );
+            for callback in to_done {
+                callback.done(time_ms);
+            }
         }
     }
 

@@ -50,6 +50,7 @@ impl CompositorHandler for State {
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
+        self.niri.live_surfaces.insert(surface.clone());
         self.add_default_dmabuf_pre_commit_hook(surface);
     }
 
@@ -500,6 +501,7 @@ impl CompositorHandler for State {
         self.niri
             .root_surface
             .retain(|k, v| k != surface && v != surface);
+        self.niri.live_surfaces.remove(surface);
 
         // The object destruction order is not guaranteed to follow the logical role order. So for
         // example when a client disconnects unexpectedly, WlSurface::destroyed() may be called
