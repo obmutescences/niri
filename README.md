@@ -18,12 +18,15 @@ This repository is a feature fork of [niri](https://github.com/niri-wm/niri). On
 
 ### Liquid Glass
 
-A physical-looking glass effect for windows and layer-shell surfaces, applied through `background-effect` in `window-rule` / `layer-rule`. It composes with the usual `opacity`, `blur`, `noise`, `saturation` and `xray` options, so you can keep a translucent tinted look while adding refraction, edge highlights and chromatic fringing:
+A physically-based glass effect for windows and layer-shell surfaces (powered by a dedicated `glass_background.frag` shader), applied through `background-effect` in `window-rule` / `layer-rule`. It composes with `opacity`, `blur`, `noise`, `saturation` and `xray`, and supports one-line material presets, analytic-SDF Snell refraction, Cauchy RGB spectral dispersion, clear bevel edges with a frosted interior, luminance-adaptive contrast, interactive cursor glow, directional focus shimmer, Oklab gradient tints, and per-rule blur overrides:
 
 ```kdl
 window-rule {
     background-effect {
         blur true
+        // Optional per-rule blur overrides (automatically uses non-xray when differing from global blur).
+        // blur-passes 3
+        // blur-offset 3.5
         xray false
         saturation 1.2
 
@@ -32,38 +35,56 @@ window-rule {
         tint {
             from "#0b1a1fcc"
             to "#1f4a5acc"
-            angle 135          // CSS linear-gradient angle
+            angle 135          // CSS linear-gradient angle (default: 180)
             mode "linear"      // linear | radial
-            opacity 0.55       // multiplies the colors' alpha
+            opacity 0.55       // multiplies the colors' alpha (default: 1.0)
+            oklab true         // perceptually uniform Oklab interpolation (default: true)
+            // linear-size 0.2   // linear mode: solid start color fraction (0..1)
+            // linear-depth 0.8  // linear mode: start color alpha multiplier (0..1)
+            // radial-size 0.35  // radial mode: solid center color fraction (0..1)
+            // radial-depth 0.8  // radial mode: center color alpha multiplier (0..1)
         }
 
         liquid-glass {
-            refraction-strength 20   // how hard light bends at the edges (saturates at 20)
-            power-factor 1.5         // curvature falloff across the bevel (1 = widest, range 1-10)
-            refraction-power 1.8     // overall refraction intensity multiplier (>1 for stronger bend)
-            bevel-width 2.5          // relative width multiplier of the edge band
-            bevel-px 18              // absolute edge band width; >0 overrides bevel-width
-            fringing 0.6             // RGB chromatic aberration at the edges
-            interior-warp 0.18       // whole-surface lens bend (0 disables, try 0.1-0.3)
-            glow-weight 0.08         // specular highlight intensity
+            // One-line material presets: "liquid" | "frosted" | "crystal" | "acrylic" | "obsidian".
+            // Any explicit option set below overrides the preset.
+            preset "liquid"
+
+            physical-refraction true // analytic-SDF Snell refraction (false = legacy refraction)
+            ior 1.48                 // refractive index (range 1-3; water ~1.33, glass ~1.48, crystal ~1.62)
+            thickness 20             // optical glass thickness in logical px (0-256)
+            bevel-clarity 0.78       // sharp background in bevel vs. frosted interior (0 = uniform blur, 1 = clear bevel)
+            dispersion 0.045         // physical Cauchy RGB dispersion (0 falls back to legacy `fringing`)
+            adaptive-contrast true   // adapt legibility/vibrancy to bright vs. dark backgrounds
+            cursor-glow 0.25         // interactive proximity glow along the bevel near the pointer (0-2; 0 disables)
+            focus-shimmer 0.45       // one-shot directional diagonal glass sheen sweep on focus gain (0-2; 0 disables)
+
+            refraction-strength 12   // how hard light bends at the edges (0-100)
+            power-factor 2.8         // curvature falloff across the bevel (1 = widest, range 1-10)
+            refraction-power 1.05    // overall refraction intensity multiplier (>1 for stronger bend)
+            bevel-width 1.0          // relative width multiplier of the edge band (0-20)
+            bevel-px 20              // absolute edge band width in logical px; >0 overrides bevel-width
+            fringing 0.35            // legacy RGB chromatic aberration at the edges (0-10)
+            interior-warp 0.08       // whole-surface lens bend (0 disables; positive magnifies center, try 0.1-0.3)
+            glow-weight 0.16         // specular highlight intensity
             rim-color "#ffffff"      // edge highlight color
-            rim-strength 0.8         // edge highlight strength
+            rim-strength 0.9         // edge highlight strength
             edge-lighting 1.0        // luminance-adaptive edge boost
-            inner-shadow 0.15        // dark inner edge for depth
+            inner-shadow 0.16        // dark inner edge for depth (0-1)
             sheen-color "#ffffff"    // soft top light
-            sheen-strength 0.25
+            sheen-strength 0.18
         }
     }
 }
 ```
 
-`tint` works with or without `liquid-glass`; when refraction is enabled, the gradient is mixed into the glass before the rim highlight, so it colors the refracted surface instead of covering it. `bevel-width` widens the glass band relative to the surface; `bevel-px` gives a predictable absolute width, which is useful for both small panels and large windows.
-
-Both modes have a size/depth pair. For `mode "linear"`, `linear-size` (`0..1`) keeps the start color solid for that fraction of the axis before blending to the end color, and `linear-depth` (`0..1`) scales the start color's alpha. For `mode "radial"`, `radial-size` keeps the center color solid out to that fraction of the radius, and `radial-depth` scales the center color's alpha. Lower depth values make that color lighter/less colored.
+- **Presets**: `liquid` (glossy high-clarity liquid glass), `frosted` (soft matte frost), `crystal` (high-IOR, strong Cauchy dispersion), `acrylic` (minimal refraction, soft depth), and `obsidian` (darkened glass with strong inner shadow and cool cyan rim). Any field specified alongside `preset` selectively overrides it.
+- **Tint**: `tint` works with or without `liquid-glass`. When refraction is enabled, the gradient is mixed into the glass before the rim highlight, coloring the refracted surface instead of covering it. `oklab true` (default) interpolates in perceptually uniform Oklab space instead of sRGB. Both modes have a size/depth pair (`linear-size` / `linear-depth` for `mode "linear"`, `radial-size` / `radial-depth` for `mode "radial"`): `size` (`0..1`) keeps the start/center color solid along that fraction before blending, and `depth` (`0..1`) scales its alpha.
+- **Per-rule blur & bevel**: `blur-passes` and `blur-offset` let individual window or layer rules override the global `blur {}` parameters (automatically switching to non-xray when they differ from global blur). `bevel-width` scales the refraction band relative to the surface, while `bevel-px` gives a predictable absolute width across small panels and large windows.
 
 ### Keyboard-Driven Window Picker
 
-A Super+Tab style overlay for switching windows by keyboard, rendered above a dimmed, blurred backdrop of the whole screen. Previews are laid out in a grid, navigable with arrow keys, and animate open/close. Toggle it with the `toggle-window-picker` action:
+A Super+Tab style overlay for switching windows by keyboard or mouse, rendered above a dimmed, blurred backdrop of the whole screen. Previews are rendered inside perspective-synced live frosted-glass cards (`picker_blur.frag` / `picker_glass.frag`) with unified rounded corners, XDG application icons (with frosted monogram fallback), subtle 3D hover tilt and specular glint, a top Liquid Glass HUD bar (clickable scope chips, live fuzzy search, active window title), workspace/output grouping, Hero shared-element transitions, and 0 FPS idle settling once animations finish. Toggle it with the `toggle-window-picker` action:
 
 ```kdl
 binds {
@@ -71,18 +92,35 @@ binds {
 }
 ```
 
-The picker is configurable under `window-picker`, including grid size, preview scaling, label styling, cards, entry animations, and the backdrop treatment:
+The picker is configurable under `window-picker`:
 
 ```kdl
 window-picker {
-    area-width 0.8       // fraction of the output covered by the grid
-    area-height 0.7
-    max-scale 0.3        // maximum preview scale relative to real window size
-    gap 16
+    area-width 0.8       // fraction of the active output covered by the layout
+    area-height 0.8
+    max-scale 0.65       // maximum preview scale relative to real window size
+    gap 24
+
+    // Packing layout: "grid" (uniform columns) | "justified" (equal-height masonry rows)
+    layout "grid"
+    // Optional section grouping with glass header pills: "none" | "workspace" | "output"
+    group-by "none"
+    // Default collection scope (switchable live via Ctrl+Tab or HUD): "all" | "workspace" | "output"
+    scope "all"
+    // Top glass HUD bar with scope chips, `/` live fuzzy search, and active full title.
+    show-hud true
+    // Left-clicking empty backdrop space closes the picker.
+    click-backdrop-to-close true
 
     label {
-        font "sans-serif"
-        size 14
+        font "Sans Bold"
+        size 24
+        text-color "#ffffffff"
+        background-color "#161a22e6"
+        border-color "#73dacaff"
+        padding-x 14
+        padding-y 7
+        gap 12
         corner-radius 8
         // Optional custom alphabet; if too short for all windows,
         // labels switch to random two-letter combinations.
@@ -92,18 +130,24 @@ window-picker {
     card {
         corner-radius 14
         shadow true
+        tilt true                 // subtle 3D perspective tilt + specular glint on hover
+        show-icons true           // render XDG app icons (or monogram fallback) in the info strip
+        glass-border "#ffffff2a"  // 1px glass rim highlight around cards
 
         info {
             font "Sans"
             title-size 13.5
             app-id-size 10
             workspace-size 9.5
+            title-color "#f6fbfcff"
+            app-id-color "#d6e8ee96"
+            workspace-color "#e8f7f9c8"
             padding-x 12
             padding-y 9
             height 58
         }
 
-        // Per-card blur of the already blurred desktop.
+        // Live frosted-glass blur behind cards (also used by the top HUD bar and group headers).
         blur {
             on
             passes 2
@@ -111,101 +155,235 @@ window-picker {
         }
     }
 
-    // pop | slide | drop | burst | vortex | flip | cascade | orbit | wave | zoom | cycle
-    // cycle walks the ten styles in order, one per card, continuing across openings.
-    // random is an alias.
+    // Entry/exit motion styles:
+    // hero | pop | slide | drop | burst | vortex | flip | cascade | orbit | wave | zoom | cycle
+    // "hero" flies windows smoothly from/back to their real desktop positions.
+    // "cycle" advances to the next style on each picker opening ("random" is an alias).
     motion {
         style "slide"
     }
 
     backdrop {
         brightness 0.55  // dim the rest of the screen
-        saturation 0.6
+        color "#10131a33"
+        saturation 0.85
         blur {
             on
             passes 3
+            offset 3
         }
     }
 
-    // Stagger between previews and the accent glow for hover/focus.
+    // Default open/close durations (ms), also used when `animation { curve ... }` omits `duration-ms`.
+    animation-ms-open 180
+    animation-ms-close 180
+
+    // Stagger between consecutive previews (ms); 0 moves all cards together.
     stagger-ms 28
+
+    // Highlight styling for the focused window and hovered/selected preview.
+    // glow-pulse defaults to false so the idle picker uses 0% GPU.
     selection {
         focused-color "#73dacaff"
         hover-color "#73dacaff"
         glow true
+        glow-pulse false
     }
 
+    // Optional easing/spring override for open and close motion.
+    // Springs support true overshoot bounce and can coexist with `duration-ms` to time-scale the spring.
     animation {
         duration-ms 220
-        // curve ease-out-expo
-        // spring damping-ratio=0.65 stiffness=300 epsilon=0.0001
+        // curve "ease-out-cubic" // linear | ease-out-quad | ease-out-cubic | ease-out-expo | cubic-bezier x1 y1 x2 y2
+        // spring damping-ratio=0.65 stiffness=320 epsilon=0.0001
+        // off
     }
 }
 ```
 
-Each card keeps the window preview at full card width, adds an app id/title/workspace strip below it, and anchors the label one third inside the card. Cards default to enabled; set `card { off }` to restore the old preview-only look. The focused window keeps the hover-style scale and gets a breathing accent glow.
+**Controls while open:**
 
-Selecting a window now flies its preview back toward that window while everything else scatters/fades out.
+- **Letter keys**: instant keycap jump (`BackSpace` clears a typed two-letter prefix).
+- **Arrow keys / `Tab` / `Shift+Tab` / mouse wheel**: 2D grid navigation and cycling; **`Enter`** confirms the active card.
+- **`/`**: enter live fuzzy search across window titles and app IDs (`BackSpace` edits or exits when empty, `Esc` exits search).
+- **`Space`**: toggle Quick Look enlarged preview for the highlighted card (`Enter` or click preview to confirm; `Space`, `Esc`, or backdrop click to exit).
+- **`Ctrl+Tab` / `Ctrl+Shift+Tab`** (or clicking HUD scope chips): cycle window scope (`All` / `Workspace` / `Output`).
+- **`Ctrl+W` / `Delete` / middle-click on a card**: close that window directly without leaving the picker.
+- **Left-click**: select a card (flies its preview back toward the real window while other cards scatter/fade out) or close on empty backdrop; **`Esc`** exits Quick Look, then search, then the picker.
+
+Cards default to enabled; set `card { off }` to restore the preview-only look. Invalid `motion { style }` or `animation { curve }` values emit explicit config parse errors rather than falling back silently.
 
 ### Workspace Switch Zoom Dip
 
-An optional subtle zoom-out while a workspace switch animation runs: the view dips slightly towards the middle of the transition and settles back to 1.0, adding a sense of depth. Disabled by default; enable it under `layout`:
+An optional zoom-out camera "dip" during workspace switch animations and live touchpad/mouse gestures, adding a smooth sense of depth and momentum. Disabled by default; enable it under `layout`:
 
 ```kdl
 layout {
     workspace-dip {
         on
-        strength 0.04    // zoom-out amount at the deepest point (range 0-1)
 
-        // Optional: give the dip its own two-phase timing (shrink, then expand).
-        // Without these the dip follows the workspace-switch animation progress.
-        duration-ms 300
-        curve ease-out-cubic
-        // spring damping-ratio=0.55 stiffness=350 epsilon=0.0001
+        // Drive mode:
+        // "sync"     - follows switch/gesture progress with an asymmetric bell curve (default),
+        //              or runs independent two-phase timing when duration-ms/curve/spring is set.
+        // "velocity" - velocity-coupled spring camera unifying gestures, single switches,
+        //              and rapid chained switches without double-dipping on spring rebounds.
+        mode "velocity"
+
+        strength 0.04          // peak zoom-out amount (0..1; 0.04 scales down to 0.96)
+        distance-boost 0.25    // extra zoom depth for multi-workspace jumps (0..2; 0 disables)
+        cruise-hold true       // keep cruising at dipped depth across rapid chained switches
+        peak-position 0.5      // bell peak in sync mode (0.05..0.95; 0.5 = sin, ~0.35 matches springs)
+
+        // Visual polish while dipped (automatically returns to 0 / 1.0 at rest):
+        corner-radius 18       // dynamic rounded workspace corners in logical px (0..128)
+        shadow-opacity 0.6     // workspace shadow opacity while dipped (0..1)
+        backdrop-dim 0.2       // subtle backdrop darkening while dipped (0..1)
+        backdrop-parallax 1.03 // subtle counter-zoom backdrop parallax (0.5..1.5; 1.0 disables)
+
+        // Optional timing override (`duration-ms` scales both sync and velocity modes and can
+        // coexist with `spring`; `spring` and `curve` remain mutually exclusive):
+        // duration-ms 300
+        // curve "ease-out-quad"
+        // spring damping-ratio=0.6 stiffness=400 epsilon=0.0001
     }
 }
 ```
 
-Trying to switch past the first/last workspace gives a rubber-band nudge
-instead of doing nothing (built-in, no configuration needed).
+Trying to switch past the first or last workspace triggers a built-in physical impulse-spring rubber-band nudge (no configuration needed), which can also couple into a subtle 3D tilt when `workspace-switch-3d` is enabled.
 
-### Workspace Switch 3D Depth
+### Workspace Switch 3D
 
-An optional 3D-style depth effect for workspace switches. While a switch animation runs, workspaces farther away from the center of the screen are scaled down — and optionally squashed vertically — about their own centers, so the scene reads as receding into the distance. Windows, layer-shell wallpapers and per-workspace backgrounds all transform together and stay perfectly aligned. Disabled by default; enable it under `layout`:
+True 3D perspective transitions for workspace switches using an exact ray-plane perspective homography shader (`workspace_3d.frag`) backed by a 3-slot lazy offscreen FBO pool and viewport-locked offscreen rendering. Windows, layer-shell wallpapers, and per-workspace backgrounds all transform together cleanly and stay responsive during switches. Disabled by default; enable it under `layout`:
 
 ```kdl
 layout {
     workspace-switch-3d {
         on
-        depth 0.6        // scale of far workspaces at full distance (0 = to nothing, 1 = no shrink)
-        squash 0.8       // extra vertical squash for far workspaces (1 = none; approximates a rotateX tilt)
-        radius 1.0       // distance in screen heights over which the effect ramps from none to full
-        curve-power 1.5  // ramp exponent (1 = linear, higher = effect concentrated near the screen edges)
+
+        // True 3D shader style: "cube" | "tilt-slide" | "fold" | "fan" | "swivel"
+        style "cube"
+
+        depth 0.6              // scale of far workspaces at full distance (0 = to nothing, 1 = no shrink)
+        radius 1.0             // distance in screen heights over which the effect ramps to full
+        curve-power 1.5        // ramp exponent (1 = linear, higher = concentrated near edges)
+        gap-compression 0.0    // compress inter-workspace gap during transitions (0..1)
+
+        // True 3D perspective geometry:
+        angle 32               // maximum 3D rotation angle in degrees (0..85)
+        fov 45                 // virtual camera field of view in degrees (15..110)
+        cube-side "outside"    // "outside" | "inside" (for style "cube")
+        velocity-tilt 1.0      // switch-velocity-to-tilt sensitivity (0..5; for style "tilt-slide")
+
+        // Lighting, depth cues & polish:
+        dim 0.3                // depth shading on tilted / distant workspaces (0..1)
+        fade 0.15              // opacity fade on distant workspaces (0..1)
+        sheen 0.12             // diagonal specular glass sheen sweep during 3D rotation (0..1)
+        corner-radius 18       // dynamic rounded corners during switches; returns to 0 at rest (0..128)
+        exempt-moving-windows true // keep windows moving between workspaces un-squashed in foreground
+        bounce-3d true         // couple rubber-band edge bounce into a subtle 3D tilt impulse
     }
 }
 ```
 
-The effect only runs while a workspace switch is active, and is skipped while the overview is open or animating. It composes with the workspace dip and the rubber-band edge bounce.
+Available 3D styles:
+
+- **`cube`** (default): seamless 90° vertical 3D cube with locked seams (`cube-side "outside"` or `"inside"`).
+- **`tilt-slide`**: velocity-coupled gyroscopic slide whose tilt angle tracks real-time switch velocity (`velocity-tilt`).
+- **`fold`**: symmetric book/page fold hinging along the shared horizontal seam between adjacent workspaces.
+- **`fan`**: 3D pendulum fan wheel sweeping workspaces along a wide arc with Z-axis roll and 3D pitch/yaw depth.
+- **`swivel`**: horizontal Y-axis revolving 3D stage with a concave panoramic wrap facing inward.
+
+The effect runs only during workspace switches (or 3D edge bounce) and is skipped while the overview is open or animating. It composes with `workspace-dip`, automatically skips misaligned flat 2D workspace shadows during 3D transitions, and dissolves neighboring faces cleanly before the spring settle tail so no ghost edges linger on underdamped rebounds.
 
 ### Focus Animation
 
-A brief scale "flash" when a window gains keyboard focus, making focus changes easy to track. Configured per-layout, with easing or spring timing:
+A multi-channel feedback animation when a window gains keyboard focus, making focus changes immediately legible. Supports a C∞-smooth single-phase analytical `impulse` spring (zero velocity kink) or seamless `two-phase` motion, 7 built-in presets, per-window-rule overrides, an automatic zero-FBO fast path (when only `nudge`, `lift`, `glow`, `opacity-transition-ms`, or Liquid Glass `focus-shimmer` are active), and sharp un-squashed popups. Configured under `layout` (and optionally overridden per `window-rule`):
 
 ```kdl
 layout {
     focus-animation {
         on
+
+        // Drive mode: "impulse" (C-infinity single-phase spring impulse, default) or "two-phase".
+        mode "impulse"
+        // Preset bundle: "pulse" | "pop" | "jelly" | "tilt" | "lift" | "nudge" | "glow".
+        // Any explicit option below overrides the preset.
+        // preset "jelly"
+
+        // Timing: supports easing (duration-ms + curve), spring, or spring + duration-ms together
+        // (time-scaling the spring to duration-ms while preserving its bounce shape).
         duration-ms 200
-        curve ease-out-quad
+        curve "ease-out-quad"
+        // spring damping-ratio=0.55 stiffness=900 epsilon=0.0001
+        // in-duration-ms 55           // optional in-phase duration for mode "two-phase"
+        // in-curve "ease-out-quad"    // optional in-phase curve for mode "two-phase"
+
+        // Trigger guards & debounce:
+        disable-on-solo false
+        disable-on-floating false
+        disable-on-fullscreen true
+        disable-on-maximized false
+        disable-on-open true
+        disable-on-workspace-switch false
+        debounce-ms 35                 // coalesce rapid focus flips
+
+        // Top-level visual channels:
+        brightness-pulse 0.06          // brief luminance flash (0..0.5)
+        opacity-transition-ms 180      // smooth opacity interpolation on focus change (0 disables)
+        lift 4                         // vertical elevation lift in logical px (-64..64) with shadow boost
+
         scale {
             on
-            flash-scale 0.95    // <1 shrinks first, >1 expands first
+            flash-scale 0.95           // <1 shrinks first, >1 expands first (0..2)
+            jelly 0.45                 // area-preserving squash & stretch (0 = uniform, 0.3..0.65 = jelly)
             disable-on-solo true
             disable-on-floating true
         }
+
+        // Directional momentum nudge along the focus shift direction.
+        nudge {
+            on
+            distance 12                // logical px (0..120)
+        }
+
+        // Subtle 3D perspective swivel & click-point indentation.
+        tilt {
+            on
+            angle 3.5                  // max tilt angle in degrees (0..25)
+            pointer-press true         // tilt from pointer click location
+        }
+
+        // Rounded edge halo pulse or outward expanding ripple ring.
+        glow {
+            on
+            style "ripple"             // "ripple" | "pulse"
+            color "#31f6b9cc"
+            spread 16                  // logical px (0..128)
+            strength 0.85              // intensity multiplier (0..2)
+        }
+    }
+}
+
+// Per-window override example (disable or customize focus animation for specific apps):
+window-rule {
+    match app-id="^mpv$"
+    focus-animation {
+        off
     }
 }
 ```
+
+Built-in presets:
+
+- **`pulse`**: snappy shrink flash (`flash-scale 0.86`) + subtle brightness pulse.
+- **`pop`**: outward pop (`flash-scale 1.09`) + `8px` elevation lift + brightness pulse.
+- **`jelly`**: area-preserving squash-and-stretch (`jelly 0.60`), directional `nudge`, `ripple` glow, subtle lift, and brightness pulse.
+- **`tilt`**: 3D perspective tilt (`angle 14°`, `pointer-press true`), subtle shrink flash, `pulse` halo glow, and brightness pulse.
+- **`lift`**: pure vertical elevation lift (`24px`) with dynamic shadow boost and brightness pulse (zero-FBO).
+- **`nudge`**: directional momentum nudge (`32px`) + `ripple` glow (zero-FBO).
+- **`glow`**: expanding rounded-border `ripple` ring (`spread 26`, `strength 1.15`) + brightness pulse (zero-FBO).
+
+Setting `preset` together with `duration-ms` (without `curve`) keeps the preset's spring physics and time-scales it to `duration-ms`.
 
 ### UI Sound Effects
 
@@ -226,6 +404,11 @@ sounds {
 A set of ready-made sounds ships in [`resources/sounds/`](resources/sounds) (`open`, `close`, `focus`, `switch`, plus `special_switch` as a longer alternative) — copy them somewhere stable like `~/.config/niri/sounds/` and reference them by absolute path, or use your own files. Supported formats are whatever `pw-play` decodes through libsndfile: **WAV, FLAC, OGG/Vorbis, Opus**; MP3 support depends on your libsndfile build.
 
 Rapid events don't spam: same-kind sounds are rate-limited, and the focus-change sound stays silent for a short moment after an open/close so a single action never plays two overlapping cues.
+
+### Animation Engine & Stability Improvements
+
+- **Expanded easing curves & spring timing**: Adds `ease-in-quad`, `ease-in-out-cubic`, and `ease-out-back` (alongside `linear`, `ease-out-quad`, `ease-out-cubic`, `ease-out-expo`, and `cubic-bezier`) across `animations`, `focus-animation`, and `workspace-dip`. In `focus-animation`, `workspace-dip`, and `window-picker`, `spring` and `duration-ms` can coexist to time-scale spring settle duration while retaining physical bounce.
+- **Wayland frame-callback leak protection**: Tracks all live `wl_surface`s and periodically reaps superseded pending `wl_callback`s (keeping the newest intact and shrinking oversized queues), even while surfaces are unmapped or outputs are powered off via DPMS. This prevents unbounded memory growth in both the compositor and clients that repeatedly submit `wl_surface.frame()` without waiting for `done` (such as native Wayland WeChat).
 
 ## About
 
