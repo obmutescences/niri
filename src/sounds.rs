@@ -1,10 +1,9 @@
-use std::ffi::OsString;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use niri_config::Sounds;
 
-use crate::utils::spawning::spawn;
+use crate::utils::spawning::spawn_direct;
 
 const SAME_KIND_COOLDOWN: Duration = Duration::from_millis(50);
 const FOCUS_SUPPRESS_WINDOW: Duration = Duration::from_millis(150);
@@ -83,8 +82,5 @@ pub fn play(sounds: &Sounds, kind: Kind) {
         }
     }
 
-    spawn(
-        vec![OsString::from("pw-play"), path.as_os_str().to_os_string()],
-        None,
-    );
+    spawn_direct("pw-play", [path.as_os_str()]);
 }

@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::net::UnixStream;
@@ -47,6 +47,7 @@ use smithay::desktop::{
     find_popup_root_surface, layer_map_for_output, LayerMap, LayerSurface, PopupGrab, PopupManager,
     PopupUngrabStrategy, Space, Window, WindowSurfaceType,
 };
+use smithay::input::keyboard::repeat::KeyRepeat;
 use smithay::input::keyboard::{KeymapFile, Layout as KeyboardLayout, LedState, XkbConfig};
 use smithay::input::pointer::{
     CursorIcon, CursorImageStatus, CursorImageSurfaceData, Focus,
@@ -192,7 +193,7 @@ use crate::ui::screen_transition::{self, ScreenTransition};
 use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
 use crate::ui::window_picker::{WindowPickerUi, WindowPickerUiRenderElement};
 use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
-use crate::utils::spawning::{CHILD_DISPLAY, CHILD_ENV};
+use crate::utils::spawning::{self, CHILD_DISPLAY, CHILD_ENV};
 use crate::utils::vblank_throttle::VBlankThrottle;
 use crate::utils::watcher::Watcher;
 use crate::utils::xwayland::satellite::Satellite;
@@ -214,11 +215,6 @@ const CLEAR_COLOR_LOCKED: [f32; 4] = [0.3, 0.1, 0.1, 1.];
 const MAX_PENDING_FRAME_CALLBACKS: usize = 4;
 const FRAME_CALLBACKS_SHRINK_THRESHOLD: usize = 64;
 const FRAME_CALLBACKS_SHRINK_TARGET: usize = 16;
-
-// We'll try to send frame callbacks at least once a second. We'll make a timer that fires once a
-// second, so with the worst timing the maximum interval between two frame callbacks for a surface
-// should be ~1.995 seconds.
-const FRAME_CALLBACK_THROTTLE: Option<Duration> = Some(Duration::from_millis(995));
 
 /// How long to keep ignoring the power key after waking up.
 ///
@@ -398,6 +394,7 @@ pub struct Niri {
     pub pending_tablet_release_binds: HashMap<u32, Bind>,
     pub bind_cooldown_timers: HashMap<Key, RegistrationToken>,
     pub bind_repeat_timer: Option<RegistrationToken>,
+    pub key_repeat: KeyRepeat<State>,
     pub keyboard_focus: KeyboardFocus,
     pub layer_shell_on_demand_focus: Option<LayerSurface>,
     pub idle_inhibiting_surfaces: HashSet<WlSurface>,
@@ -802,6 +799,7 @@ impl KeyboardFocus {
 pub struct State {
     pub backend: Backend,
     pub niri: Niri,
+    pub spawner: spawning::Spawner,
 }
 
 impl State {
@@ -834,6 +832,8 @@ impl State {
             Backend::Tty(tty)
         };
 
+        let spawner = spawning::Spawner::new();
+
         let mut niri = Niri::new(
             config.clone(),
             event_loop,
@@ -845,7 +845,11 @@ impl State {
         );
         backend.init(&mut niri);
 
-        let mut state = Self { backend, niri };
+        let mut state = Self {
+            backend,
+            niri,
+            spawner,
+        };
 
         // Load the xkb_file config option if set by the user.
         state.load_xkb_file();
@@ -910,7 +914,7 @@ impl State {
 
         // Should be called before refresh_layout() because that one will refresh other window
         // states and then send a pending configure.
-        self.niri.refresh_window_states();
+        self.niri.refresh_window_states(&self.backend);
 
         // Needs to be called after updating the keyboard focus.
         self.niri.refresh_layout();
@@ -1077,6 +1081,8 @@ impl State {
     }
 
     pub fn move_cursor(&mut self, location: Point<f64, Logical>) {
+        let location = self.maybe_clamp_to_window_grabbing_mouse(location);
+
         let mut under = match self.niri.pointer_visibility {
             PointerVisibility::Disabled => PointContents::default(),
             _ => self.niri.contents_under(location),
@@ -1198,7 +1204,10 @@ impl State {
         drop(config);
 
         self.niri.layout.focus_output(&target);
-        self.move_cursor_to_output(&target);
+
+        // Always center: at startup, the cursor sits at the corner of the first output.
+        let geo = self.niri.global_space.output_geometry(&target).unwrap();
+        self.move_cursor(center(geo).to_f64());
     }
 
     /// Focus a specific window, taking care of a potential active output change and cursor
@@ -1356,7 +1365,12 @@ impl State {
         true
     }
 
+    /// Moves the cursor to the center of the output, unless it's already on that output.
     pub fn move_cursor_to_output(&mut self, output: &Output) {
+        if self.niri.output_under_cursor().as_ref() == Some(output) {
+            return;
+        }
+
         let geo = self.niri.global_space.output_geometry(output).unwrap();
         self.move_cursor(center(geo).to_f64());
     }
@@ -1861,6 +1875,14 @@ impl State {
                 config.input.keyboard.repeat_rate.into(),
                 config.input.keyboard.repeat_delay.into(),
             );
+
+            if config.input.keyboard.repeat_rate != old_config.input.keyboard.repeat_rate {
+                // Stop ongoing key repeat if any. The user may have disabled key repeat.
+                if let Some(token) = self.niri.bind_repeat_timer.take() {
+                    self.niri.event_loop.remove(token);
+                }
+                self.niri.key_repeat.stop();
+            }
         }
 
         if config.input.touchpad != old_config.input.touchpad
@@ -2851,6 +2873,10 @@ impl Niri {
             modifier_state.num_lock = true;
             keyboard.set_modifier_state(modifier_state);
         }
+
+        keyboard.set_compositor_side_repeat(true);
+        let key_repeat = KeyRepeat::new(event_loop.clone());
+
         seat.add_pointer();
 
         let cursor_shape_manager_state = CursorShapeManagerState::new::<State>(&display_handle);
@@ -2885,11 +2911,29 @@ impl Niri {
         #[cfg(feature = "dbus")]
         let a11y = A11y::new(event_loop.clone());
 
+        // This timer's purpose is not only to send frame callbacks to invisible surfaces,
+        // but also to generally wake up the event loop periodically. Which is a bit unfortunate
+        // from the power usage standpoint. Currently, at least these things rely on it:
+        //
+        // - Clear expired wlr-screencopy casts (they have a deadline but don't set their own
+        //   timer).
+        // - Refresh the FDO ScreenSaver inhibit value (it doesn't wake up the event loop when
+        //   changing it).
+        // - Advance layout animations and clean up workspaces even when outputs are not redrawing
+        //   (e.g. during power-off-monitors).
+        // - Mark invisible windows as invisible (updating the primary scanout output happens after
+        //   refresh_window_states() so it only catches up next event loop iteration).
+        //
+        // Some of these would be fairly easy to fix, but the advance animations one sounds harder.
+        // And there isn't really a benefit to fixing these one by one instead of all at once (and
+        // completely stopping this timer).
+        //
+        // FIXME: fix all of these and keep this timer stopped in most cases.
         event_loop
             .insert_source(
                 Timer::from_duration(Duration::from_secs(1)),
                 |_, _, state| {
-                    state.niri.send_frame_callbacks_on_fallback_timer();
+                    let throttle_fps = state.niri.send_throttle_frame_callbacks();
                     // Reap superseded frame callbacks even when monitors are off or surfaces are
                     // unmapped so misbehaving clients cannot accumulate unbounded wl_callbacks.
                     state.niri.reap_superseded_frame_callbacks();
@@ -2898,7 +2942,9 @@ impl Niri {
                     // import and destroy buffers. Only dead entries are freed;
                     // live surface textures and frame callback policy stay intact.
                     state.backend.cleanup_texture_cache();
-                    TimeoutAction::ToDuration(Duration::from_secs(1))
+                    // Keep this timer running at least once a second.
+                    let secs = 1. / f64::max(throttle_fps, 1.);
+                    TimeoutAction::ToDuration(Duration::from_secs_f64(secs))
                 },
             )
             .unwrap();
@@ -3037,6 +3083,7 @@ impl Niri {
             pending_tablet_release_binds: HashMap::new(),
             bind_cooldown_timers: HashMap::new(),
             bind_repeat_timer: Option::default(),
+            key_repeat,
             presentation_state,
             security_context_state,
             gamma_control_manager_state,
@@ -3153,8 +3200,6 @@ impl Niri {
 
     #[cfg(feature = "dbus")]
     pub fn inhibit_power_key(&mut self) -> anyhow::Result<()> {
-        use smithay::reexports::rustix::io::{fcntl_setfd, FdFlags};
-
         let conn = zbus::blocking::Connection::system()?;
 
         let message = conn.call_method(
@@ -3168,7 +3213,7 @@ impl Niri {
         let fd: zbus::zvariant::OwnedFd = message.body().deserialize()?;
 
         // Don't leak the fd to child processes.
-        if let Err(err) = fcntl_setfd(&fd, FdFlags::CLOEXEC) {
+        if let Err(err) = spawning::set_cloexec(&fd) {
             warn!("error setting CLOEXEC on inhibit fd: {err:?}");
         };
 
@@ -4647,6 +4692,8 @@ impl Niri {
 
         self.idle_inhibiting_surfaces.retain(|s| s.is_alive());
 
+        // The FDO ScreenSaver doesn't currently wake up the event loop when changing its atomic
+        // value, so this relies on the frame callback 1 second timer waking up regularly.
         let is_inhibited = self.is_fdo_idle_inhibited.load(Ordering::SeqCst)
             || self.idle_inhibiting_surfaces.iter().any(|surface| {
                 with_states(surface, |states| {
@@ -4656,12 +4703,26 @@ impl Niri {
         self.idle_notifier_state.set_is_inhibited(is_inhibited);
     }
 
-    pub fn refresh_window_states(&mut self) {
+    pub fn refresh_window_states(&mut self, backend: &Backend) {
         let _span = tracy_client::span!("Niri::refresh_window_states");
+
+        let monitors_active = self.monitors_active && backend.is_active();
+        let all_invisible = !monitors_active || self.output_state.is_empty();
 
         let config = self.config.borrow();
         self.layout.with_windows_mut(|mapped, _output| {
             mapped.update_tiled_state(config.prefer_no_csd);
+
+            // We already mark windows as visible elsewhere.
+            //
+            // The check here is to mark windows as invisible and catch various edge cases such as
+            // inactive monitors, newly mapped windows, screencast stop, etc.
+            if mapped.is_marked_visible()
+                && !mapped.is_window_cast_target()
+                && (all_invisible || !mapped.has_scanout_output())
+            {
+                mapped.mark_invisible(&self.event_loop);
+            }
         });
         drop(config);
     }
@@ -5543,10 +5604,13 @@ impl Niri {
         // Freeze the clock at the target time.
         self.clock.set_unadjusted(target_presentation_time);
 
+        // Update render elements unconditionally as they may be used to draw screencasts later.
         self.update_render_elements(Some(output));
 
+        let monitors_active = self.monitors_active && backend.is_active();
+
         let mut res = RenderResult::Skipped;
-        if self.monitors_active {
+        if monitors_active {
             let state = self.output_state.get_mut(output).unwrap();
             state.unfinished_animations_remain = self.layout.are_animations_ongoing(Some(output));
             state.unfinished_animations_remain |=
@@ -5572,6 +5636,16 @@ impl Niri {
 
             // Render.
             res = backend.render(self, output, target_presentation_time);
+        } else {
+            // Keep estimated VBlank timer from queueing unnecessary redraws during animations.
+            let state = self.output_state.get_mut(output).unwrap();
+            state.unfinished_animations_remain = false;
+        }
+
+        // If we didn't submit, queue the estimated timer to fire at the predicted time.
+        // It will send frame callbacks if any surfaces wanted them.
+        if res != RenderResult::Submitted {
+            self.queue_estimated_vblank_timer(output.clone(), target_presentation_time);
         }
 
         let is_locked = self.is_locked();
@@ -5589,9 +5663,13 @@ impl Niri {
             };
         }
 
-        // Update the lock render state on successful render, or if monitors are inactive. When
-        // monitors are inactive on a TTY, they have no framebuffer attached, so no sensitive data
-        // from a last render will be visible.
+        // Update the lock render state on successful render, or if monitors are inactive.
+        //
+        // When monitors are inactive on a TTY, they have no framebuffer attached,
+        // so no sensitive data from a last render will be visible.
+        //
+        // When the TTY is inactive, we don't know what the framebuffer state is. It might very well
+        // remain drawing the old frame, meaning we can't signal the lock yet.
         if res != RenderResult::Skipped || !self.monitors_active {
             state.lock_render_state = if is_locked {
                 LockRenderState::Locked
@@ -5601,12 +5679,9 @@ impl Niri {
         }
 
         // If we're in process of locking the session, check if the requirements were met.
-        match mem::take(&mut self.lock_state) {
-            LockState::Locking(confirmation) => {
-                if state.lock_render_state == LockRenderState::Unlocked {
-                    // We needed to render a locked frame on this output but failed.
-                    self.unlock();
-                } else {
+        if state.lock_render_state == LockRenderState::Locked {
+            match mem::take(&mut self.lock_state) {
+                LockState::Locking(confirmation) => {
                     // Check if all outputs are now locked.
                     let all_locked = self
                         .output_state
@@ -5623,8 +5698,8 @@ impl Niri {
                         self.lock_state = LockState::Locking(confirmation);
                     }
                 }
+                lock_state => self.lock_state = lock_state,
             }
-            lock_state => self.lock_state = lock_state,
         }
 
         self.refresh_on_demand_vrr(backend, output);
@@ -5640,7 +5715,7 @@ impl Niri {
         //
         // However, this should probably be restricted to sending frame callbacks to more surfaces,
         // to err on the safe side.
-        self.send_frame_callbacks(output);
+        self.send_frame_callbacks(output, monitors_active);
         backend.with_primary_renderer(|renderer| {
             #[cfg(feature = "xdp-gnome-screencast")]
             {
@@ -5659,6 +5734,89 @@ impl Niri {
             self.render_windows_for_image_copy_capture(renderer, output, target_presentation_time);
             self.render_for_image_copy_cursor_capture(renderer, output, target_presentation_time);
         });
+    }
+
+    fn queue_estimated_vblank_timer(&mut self, output: Output, target_presentation_time: Duration) {
+        let output_state = self.output_state.get_mut(&output).unwrap();
+        match mem::take(&mut output_state.redraw_state) {
+            RedrawState::Idle => unreachable!(),
+            RedrawState::Queued => (),
+            RedrawState::WaitingForVBlank { .. } => unreachable!(),
+            RedrawState::WaitingForEstimatedVBlank(token)
+            | RedrawState::WaitingForEstimatedVBlankAndQueued(token) => {
+                output_state.redraw_state = RedrawState::WaitingForEstimatedVBlank(token);
+                return;
+            }
+        }
+
+        let now = get_monotonic_time();
+        let mut duration = target_presentation_time.saturating_sub(now);
+
+        // No use setting a zero timer, since we'll send frame callbacks anyway right after the call
+        // to render(). This can happen for example with unknown presentation time from DRM.
+        if duration.is_zero() {
+            duration += output_state
+                .frame_clock
+                .refresh_interval()
+                // Unknown refresh interval, i.e. winit backend. Would be good to estimate it
+                // somehow but it's not that important for this code path.
+                .unwrap_or(Duration::from_micros(16_667));
+        }
+
+        trace!("queueing estimated vblank timer to fire in {duration:?}");
+
+        let timer = Timer::from_duration(duration);
+        let token = self
+            .event_loop
+            .insert_source(timer, move |_, _, data| {
+                data.niri
+                    .on_estimated_vblank_timer(&data.backend, output.clone());
+                TimeoutAction::Drop
+            })
+            .unwrap();
+        output_state.redraw_state = RedrawState::WaitingForEstimatedVBlank(token);
+    }
+
+    fn on_estimated_vblank_timer(&mut self, backend: &Backend, output: Output) {
+        let span = tracy_client::span!("Niri::on_estimated_vblank_timer");
+
+        let name = output.name();
+        span.emit_text(&name);
+
+        let Some(output_state) = self.output_state.get_mut(&output) else {
+            error!("missing output state for {name}");
+            return;
+        };
+
+        // We waited for the timer, now we can send frame callbacks again.
+        output_state.frame_callback_sequence = output_state.frame_callback_sequence.wrapping_add(1);
+
+        match mem::replace(&mut output_state.redraw_state, RedrawState::Idle) {
+            RedrawState::WaitingForEstimatedVBlank(_) => (),
+            // The timer fired just in front of a redraw.
+            RedrawState::WaitingForEstimatedVBlankAndQueued(_) => {
+                output_state.redraw_state = RedrawState::Queued;
+                return;
+            }
+            // Unexpected states, but let's not crash the compositor.
+            // https://github.com/niri-wm/niri/issues/4781
+            state @ (RedrawState::Idle
+            | RedrawState::Queued
+            | RedrawState::WaitingForVBlank { .. }) => {
+                error!(
+                    "unexpected redraw state for output {name} \
+                    (should be WaitingForEstimatedVBlank or WaitingForEstimatedVBlankAndQueued): \
+                    {state:?}"
+                );
+            }
+        }
+
+        if output_state.unfinished_animations_remain {
+            self.queue_redraw(&output);
+        } else {
+            let monitors_active = self.monitors_active && backend.is_active();
+            self.send_frame_callbacks(&output, monitors_active);
+        }
     }
 
     pub fn refresh_on_demand_vrr(&mut self, backend: &mut Backend, output: &Output) {
@@ -5708,7 +5866,7 @@ impl Niri {
     }
 
     pub fn update_primary_scanout_output(
-        &self,
+        &mut self,
         output: &Output,
         render_element_states: &RenderElementStates,
     ) {
@@ -5762,10 +5920,10 @@ impl Niri {
         // The reason to do this at all is that it keeps track of whether the surface is visible or
         // not in a unified way with the pointer surfaces, which makes the logic elsewhere simpler.
 
-        for mapped in self.layout.windows_for_output(output) {
+        for mapped in self.layout.windows_for_output_mut(output) {
             let win = &mapped.window;
             let offscreen_data = mapped.offscreen_data();
-            let offscreen_data = offscreen_data.as_ref();
+            let mut found_visible = false;
 
             win.with_surfaces(|surface, states| {
                 let primary_scanout_output = states
@@ -5775,7 +5933,7 @@ impl Niri {
 
                 let mut id = Id::from_wayland_resource(surface);
 
-                if let Some(data) = offscreen_data {
+                if let Some(data) = &*offscreen_data {
                     // We have offscreen data; it's likely that all surfaces are on it.
                     if data.states.element_was_presented(id.clone()) {
                         // If the surface was presented to the offscreen, use the offscreen's id.
@@ -5801,6 +5959,19 @@ impl Niri {
                     // enough to fix (need an extra check).
                 }
 
+                // Clear the output if the surface wasn't presented.
+                //
+                // update_from_render_element_states() only clears if the output matches the
+                // previous scanout output, but here we know that the surface is on the current
+                // output, and can clear unconditionally.
+                //
+                // This helps with suspended state tracking (where no output means not drawn).
+                if !render_element_states.element_was_presented(id.clone()) {
+                    *primary_scanout_output = PrimaryScanoutOutput::default();
+                    return;
+                }
+                found_visible = true;
+
                 primary_scanout_output.update_from_render_element_states(
                     id,
                     output,
@@ -5809,6 +5980,20 @@ impl Niri {
                     |_, _, output, _| output,
                 );
             });
+
+            drop(offscreen_data);
+
+            if found_visible {
+                // This runs after refresh_layout(), so the pending configures have already been
+                // sent, so we need to send our own.
+                if mapped.mark_visible(&self.event_loop) {
+                    mapped.toplevel().send_pending_configure();
+                }
+            }
+            // We mark windows invisible in refresh_window_states(). For a window that just moved to
+            // a different monitor, that check had already passed, and will only run on the next
+            // event loop iteration. But that's not a big deal; the frame callback timer runs every
+            // second anyway.
         }
 
         let xray = &self.output_state[output].xray;
@@ -6020,11 +6205,7 @@ impl Niri {
         }
     }
 
-    pub fn send_frame_callbacks(&mut self, output: &Output) {
-        if !self.monitors_active {
-            return;
-        }
-
+    pub fn send_frame_callbacks(&mut self, output: &Output, monitors_active: bool) {
         let _span = tracy_client::span!("Niri::send_frame_callbacks");
 
         let state = self.output_state.get(output).unwrap();
@@ -6087,77 +6268,95 @@ impl Niri {
         for mapped in self.layout.windows_for_output_mut(output) {
             if mapped.is_window_cast_target() {
                 ignore_primary_output.set(true);
+            } else if !monitors_active {
+                // Don't normally send frame callbacks to windows when monitors are powered off.
+                continue;
             }
 
-            mapped.send_frame(
-                output,
-                frame_callback_time,
-                FRAME_CALLBACK_THROTTLE,
-                should_send,
-            );
+            mapped.send_frame(output, frame_callback_time, None, should_send);
 
             ignore_primary_output.set(false);
         }
 
+        // Everything else is never force-redrawn.
+        if !monitors_active {
+            return;
+        }
+
         for surface in layer_map_for_output(output).layers() {
-            surface.send_frame(
-                output,
-                frame_callback_time,
-                FRAME_CALLBACK_THROTTLE,
-                should_send,
-            );
+            surface.send_frame(output, frame_callback_time, None, should_send);
         }
 
         if let Some(surface) = &self.output_state[output].lock_surface {
             let surface = surface.wl_surface();
 
-            send_frames_surface_tree(
-                surface,
-                output,
-                frame_callback_time,
-                FRAME_CALLBACK_THROTTLE,
-                should_send,
-            );
+            send_frames_surface_tree(surface, output, frame_callback_time, None, should_send);
 
             for (popup, _) in PopupManager::popups_for_surface(surface) {
                 let surface = popup.wl_surface();
-                send_frames_surface_tree(
-                    surface,
-                    output,
-                    frame_callback_time,
-                    FRAME_CALLBACK_THROTTLE,
-                    should_send,
-                );
+                send_frames_surface_tree(surface, output, frame_callback_time, None, should_send);
             }
         }
 
         if let Some(surface) = self.dnd_icon.as_ref().map(|icon| &icon.surface) {
-            send_frames_surface_tree(
-                surface,
-                output,
-                frame_callback_time,
-                FRAME_CALLBACK_THROTTLE,
-                should_send,
-            );
+            send_frames_surface_tree(surface, output, frame_callback_time, None, should_send);
         }
 
         if let CursorImageStatus::Surface(surface) = self.cursor_manager.cursor_image() {
-            send_frames_surface_tree(
-                surface,
-                output,
-                frame_callback_time,
-                FRAME_CALLBACK_THROTTLE,
-                should_send,
-            );
+            send_frames_surface_tree(surface, output, frame_callback_time, None, should_send);
         }
     }
 
-    pub fn send_frame_callbacks_on_fallback_timer(&mut self) {
-        if !self.monitors_active || self.output_state.is_empty() {
-            return;
-        }
+    pub fn send_throttle_frame_callbacks(&mut self) -> f64 {
+        let _span = tracy_client::span!("Niri::send_throttle_frame_callbacks");
 
-        let _span = tracy_client::span!("Niri::send_frame_callbacks_on_fallback_timer");
+        // Make up a bogus output; we don't care about it here anyway, just the throttling timer.
+        let output = LazyCell::new(|| {
+            Output::new(
+                String::new(),
+                PhysicalProperties {
+                    size: Size::from((0, 0)),
+                    subpixel: Subpixel::Unknown,
+                    make: String::new(),
+                    model: String::new(),
+                    serial_number: String::new(),
+                },
+            )
+        });
+
+        let frame_callback_time = get_monotonic_time();
+
+        // Find the highest throttle FPS requested by any throttled window.
+        //
+        // This does mean that an unlucky combination of values can result in one of the windows
+        // getting throttled up to 2× slower, but that's not a big deal.
+        let mut throttle_fps = 0.;
+
+        self.layout.with_windows_mut(|mapped, _| {
+            // Don't check if the window is actually invisible for simplicity, also so that the
+            // window doesn't drop to 1 FPS every time it's made visible and then invisible again,
+            // due to waiting for the slowed-down throttle timer.
+            let fps = mapped.rules().offscreen_fps;
+            if fps > 0. {
+                throttle_fps = f64::max(throttle_fps, fps);
+
+                let secs = 1. / f64::max(fps, 0.001);
+                // Subtract 1 ms to reduce the chance of timer aliasing.
+                let secs = secs - 0.001;
+                mapped.send_frame(
+                    &output,
+                    frame_callback_time,
+                    Some(Duration::from_secs_f64(secs)),
+                    |_, _| None,
+                );
+            }
+        });
+
+        throttle_fps
+    }
+
+    pub fn force_send_frame_callbacks(&mut self) {
+        let _span = tracy_client::span!("Niri::force_send_frame_callbacks");
 
         // Make up a bogus output; we don't care about it here anyway, just the throttling timer.
         let output = Output::new(
@@ -6170,72 +6369,17 @@ impl Niri {
                 serial_number: String::new(),
             },
         );
-        let output = &output;
 
         let frame_callback_time = get_monotonic_time();
 
         self.layout.with_windows_mut(|mapped, _| {
             mapped.send_frame(
-                output,
+                &output,
                 frame_callback_time,
-                FRAME_CALLBACK_THROTTLE,
+                Some(Duration::ZERO),
                 |_, _| None,
             );
         });
-
-        for (output, state) in self.output_state.iter() {
-            for surface in layer_map_for_output(output).layers() {
-                surface.send_frame(
-                    output,
-                    frame_callback_time,
-                    FRAME_CALLBACK_THROTTLE,
-                    |_, _| None,
-                );
-            }
-
-            if let Some(surface) = &state.lock_surface {
-                let surface = surface.wl_surface();
-
-                send_frames_surface_tree(
-                    surface,
-                    output,
-                    frame_callback_time,
-                    FRAME_CALLBACK_THROTTLE,
-                    |_, _| None,
-                );
-
-                for (popup, _) in PopupManager::popups_for_surface(surface) {
-                    let surface = popup.wl_surface();
-                    send_frames_surface_tree(
-                        surface,
-                        output,
-                        frame_callback_time,
-                        FRAME_CALLBACK_THROTTLE,
-                        |_, _| None,
-                    );
-                }
-            }
-        }
-
-        if let Some(surface) = &self.dnd_icon.as_ref().map(|icon| &icon.surface) {
-            send_frames_surface_tree(
-                surface,
-                output,
-                frame_callback_time,
-                FRAME_CALLBACK_THROTTLE,
-                |_, _| None,
-            );
-        }
-
-        if let CursorImageStatus::Surface(surface) = self.cursor_manager.cursor_image() {
-            send_frames_surface_tree(
-                surface,
-                output,
-                frame_callback_time,
-                FRAME_CALLBACK_THROTTLE,
-                |_, _| None,
-            );
-        }
     }
 
     /// Reaps superseded `wl_callback`s on any live surface that has accumulated more than
@@ -7026,6 +7170,15 @@ impl Niri {
             }
 
             mapped.set_is_window_cast_target(value);
+
+            if value && mapped.mark_visible(&self.event_loop) {
+                // This runs after refresh_layout(), so the pending configures have already been
+                // sent, so we need to send our own.
+                //
+                // FIXME: if this causes window rule recomputation which then changes the tiled
+                // state, the window will get two configures in a row instead of one. Oh well.
+                mapped.send_pending_configure();
+            }
         });
     }
 
@@ -7483,6 +7636,7 @@ impl Niri {
         if let Some(token) = self.bind_repeat_timer.take() {
             self.event_loop.remove(token);
         }
+        self.key_repeat.stop();
     }
 
     pub fn should_ignore_power_key(&self) -> bool {
@@ -7499,11 +7653,25 @@ impl Niri {
 
     pub fn lock(&mut self, confirmation: SessionLocker) {
         // Check if another client is in the process of locking.
-        if matches!(
-            self.lock_state,
-            LockState::WaitingForSurfaces { .. } | LockState::Locking(_)
-        ) {
+        if matches!(self.lock_state, LockState::WaitingForSurfaces { .. }) {
+            // If the client is dead, this will refuse a new one, but that's fine since this state
+            // can only persist for the 1 second deadline.
             info!("refusing lock as another client is currently locking");
+            return;
+        }
+
+        // We might get stuck in Locking(_) for a while when the TTY is inactive.
+        if let LockState::Locking(cur_conf) = &self.lock_state {
+            if cur_conf.ext_session_lock().is_alive() {
+                info!("refusing lock as another client is currently locking");
+                return;
+            }
+
+            // If the client had died, continue with the new lock.
+            info!("locking session (replacing existing dead lock)");
+
+            // The screens have not been blanked yet, go to Locking.
+            self.lock_state = LockState::Locking(confirmation);
             return;
         }
 

@@ -85,7 +85,7 @@ fn workspace_dip_independent_duration_is_honored() {
     };
 
     // Switch to the other workspace; both switch and dip start at t=0.
-    layout.switch_workspace_down();
+    layout.switch_workspace_down(true);
 
     {
         let mon = match &layout.monitor_set {
@@ -142,7 +142,7 @@ fn workspace_dip_velocity_mode_tracks_and_settles_to_idle() {
     ];
     let mut layout = check_ops_with_options(options, ops);
 
-    layout.switch_workspace_down();
+    layout.switch_workspace_down(true);
 
     // Advance in 16ms frames while switching; zoom must dip visibly below 1.0.
     let mut min_zoom = 1.0f64;
@@ -221,7 +221,7 @@ fn workspace_dip_velocity_mode_honors_duration_ms() {
             Op::CompleteAnimations,
         ];
         let mut layout = check_ops_with_options(options, ops);
-        layout.switch_workspace_down();
+        layout.switch_workspace_down(true);
 
         for frame in 1..=250 {
             advance_animations(&mut layout, 16);
@@ -281,7 +281,7 @@ fn workspace_dip_guards_fullscreen_layer_until_complete() {
         Op::CompleteAnimations,
     ];
     let mut layout = check_ops_with_options(options, ops);
-    layout.switch_workspace_down();
+    layout.switch_workspace_down(true);
 
     // Advance in 16ms frames past switch completion (150ms): dip is still running -> monitor must
     // keep animating and guard fullscreen layer without blocking pointer focus transitions.
@@ -348,7 +348,7 @@ fn workspace_dip_velocity_mode_no_double_dip_on_spring_overshoot() {
         Op::CompleteAnimations,
     ];
     let mut layout = check_ops_with_options(options, ops);
-    layout.switch_workspace_down();
+    layout.switch_workspace_down(true);
 
     // Sample zoom every 16ms: after reaching its single deepest valley, zoom must rise
     // monotonically back to 1.0 without ever re-dipping during `workspace-switch`'s overshoot tail!

@@ -11,6 +11,7 @@ mod floating;
 mod frame_callbacks;
 mod fullscreen;
 mod layer_shell;
+mod pointer_warping;
 mod remove_output;
 mod renderer_cleanup;
 mod transactions;

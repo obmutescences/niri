@@ -44,8 +44,8 @@ fn reap_superseded_frame_callbacks_on_unmapped_surface() {
         .unwrap();
     assert_eq!(pending_before, 20);
 
-    // Fallback timer skips unmapped surfaces, but reaping drains superseded callbacks.
-    f.niri().send_frame_callbacks_on_fallback_timer();
+    // Throttle timer skips unmapped surfaces, but reaping drains superseded callbacks.
+    f.niri().send_throttle_frame_callbacks();
     f.niri().reap_superseded_frame_callbacks();
     f.roundtrip(id);
 
@@ -126,7 +126,7 @@ fn reap_superseded_frame_callbacks_while_monitors_off() {
     }
     f.roundtrip(id);
 
-    f.niri().send_frame_callbacks_on_fallback_timer();
+    f.niri().send_throttle_frame_callbacks();
     f.niri().reap_superseded_frame_callbacks();
     f.roundtrip(id);
 
