@@ -68,14 +68,24 @@ window-rule {
         }
 
         liquid-glass {
-            preset "liquid"
-            refraction-strength 20
-            bevel-px 18
-            bevel-clarity 0.65
+            bevel-profile "lip"
+            bevel-px 24
+            ior 1.52
+            thickness 32
+            refraction-scale 1.5
+            bevel-clarity 0.90
+            dispersion 0.45
+            edge-vibrancy 1.35
+            frost 0.08
             rim-color "#ffffff"
-            rim-strength 0.8
-            inner-shadow 0.15
-            sheen-strength 0.25
+            rim-width 2.2
+            rim-strength 1.1
+            rim-iridescence 0.25
+            specular-strength 0.95
+            caustic-strength 0.85
+            light-angle 135
+            inner-shadow 0.10
+            rim-over-window false
         }
     }
 }

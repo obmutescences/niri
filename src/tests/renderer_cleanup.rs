@@ -82,3 +82,27 @@ fn egl_cleanup_without_outputs() {
 fn egl_cleanup_with_monitors_off() {
     check_cleanup(true);
 }
+
+#[test]
+fn egl_liquid_glass_shaders_compile() {
+    use crate::render_helpers::shaders::Shaders;
+
+    let mut server = Server::new(Config::default());
+    server.state.backend.headless().add_renderer().unwrap();
+    let (has_glass_bg, has_glass_rim, has_picker_glass) = server
+        .state
+        .backend
+        .with_primary_renderer(|renderer| {
+            let shaders = Shaders::get(renderer);
+            (
+                shaders.postprocess_and_clip.is_some(),
+                shaders.glass_rim.is_some(),
+                shaders.picker_glass.is_some(),
+            )
+        })
+        .unwrap();
+
+    assert!(has_glass_bg, "glass_background.frag failed to compile/link");
+    assert!(has_glass_rim, "glass_rim.frag failed to compile/link");
+    assert!(has_picker_glass, "picker_glass.frag failed to compile/link");
+}

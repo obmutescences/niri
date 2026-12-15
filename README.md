@@ -46,41 +46,38 @@ window-rule {
         }
 
         liquid-glass {
-            // One-line material presets: "liquid" | "frosted" | "crystal" | "acrylic" | "obsidian".
-            // Any explicit option set below overrides the preset.
-            preset "liquid"
-
-            physical-refraction true // analytic-SDF Snell refraction (false = legacy refraction)
-            ior 1.48                 // refractive index (range 1-3; water ~1.33, glass ~1.48, crystal ~1.62)
-            thickness 20             // optical glass thickness in logical px (0-256)
-            bevel-clarity 0.78       // sharp background in bevel vs. frosted interior (0 = uniform blur, 1 = clear bevel)
-            dispersion 0.045         // physical Cauchy RGB dispersion (0 falls back to legacy `fringing`)
-            adaptive-contrast true   // adapt legibility/vibrancy to bright vs. dark backgrounds
-            cursor-glow 0.25         // interactive proximity glow along the bevel near the pointer (0-2; 0 disables)
-            focus-shimmer 0.45       // one-shot directional diagonal glass sheen sweep on focus gain (0-2; 0 disables)
-
-            refraction-strength 12   // how hard light bends at the edges (0-100)
-            power-factor 2.8         // curvature falloff across the bevel (1 = widest, range 1-10)
-            refraction-power 1.05    // overall refraction intensity multiplier (>1 for stronger bend)
-            bevel-width 1.0          // relative width multiplier of the edge band (0-20)
-            bevel-px 20              // absolute edge band width in logical px; >0 overrides bevel-width
-            fringing 0.35            // legacy RGB chromatic aberration at the edges (0-10)
-            interior-warp 0.08       // whole-surface lens bend (0 disables; positive magnifies center, try 0.1-0.3)
-            glow-weight 0.16         // specular highlight intensity
-            rim-color "#ffffff"      // edge highlight color
-            rim-strength 0.9         // edge highlight strength
-            edge-lighting 1.0        // luminance-adaptive edge boost
-            inner-shadow 0.16        // dark inner edge for depth (0-1)
-            sheen-color "#ffffff"    // soft top light
-            sheen-strength 0.18
+            // Use `off` in a more-specific rule to disable inherited liquid-glass.
+            bevel-profile "lip"      // "squircle" | "convex" | "lip" (droplet) | "prism" (dual-ridge)
+            bevel-px 24              // physical bevel width in logical px (0-256)
+            ior 1.52                 // physical refractive index (1.0-3.0; water ~1.33, glass ~1.52, crystal ~2.0+)
+            thickness 32             // optical glass thickness in logical px (0-256)
+            refraction-scale 1.5     // direct bevel slope & refraction bend multiplier (0-5)
+            bevel-clarity 0.90       // progressive clear refraction in bevel vs. frosted interior (0-1)
+            dispersion 0.45          // Cauchy prism dispersion (0-3; auto 5-tap continuous rainbow when strong)
+            edge-vibrancy 1.35       // WWDC25 meniscus color-spill saturation boost (0-3)
+            frost 0.08               // translucent frost lift for dark backdrops (0-2)
+            rim-color "#ffffff"      // directional rim & specular highlight color
+            rim-width 2.2            // outer rim highlight width in logical px (0-24)
+            rim-strength 1.1         // directional outer rim highlight intensity (0-5)
+            rim-iridescence 0.0      // thin-film Fresnel rainbow iridescence along rim (0-2)
+            specular-strength 0.95   // Fresnel + dual-light specular reflection (0-5)
+            caustic-strength 0.85    // luminous inner caustic light-concentration ring (0-5)
+            light-angle 135          // key light azimuth in degrees (135 = top-left key + bottom-right caustic)
+            inner-shadow 0.10        // tight underside shadow opposite the key light (0-2)
+            interior-warp 0.0        // radial whole-surface lens magnification (-5..5; 0 disables)
+            adaptive-contrast true   // WWDC25-style dark/light adaptive glass luminosity & rim contrast
+            cursor-glow 0.80         // dynamic point-light reflection along the bevel near pointer (0-5)
+            cursor-glow-radius 180   // pointer light spread radius in logical px (20-600)
+            focus-shimmer 0.85       // one-shot directional diagonal glass shimmer sweep on focus gain (0-5)
+            rim-over-window false    // render crisp outer glass rim + iridescence + shimmer above window surface
         }
     }
 }
 ```
 
-- **Presets**: `liquid` (glossy high-clarity liquid glass), `frosted` (soft matte frost), `crystal` (high-IOR, strong Cauchy dispersion), `acrylic` (minimal refraction, soft depth), and `obsidian` (darkened glass with strong inner shadow and cool cyan rim). Any field specified alongside `preset` selectively overrides it.
-- **Tint**: `tint` works with or without `liquid-glass`. When refraction is enabled, the gradient is mixed into the glass before the rim highlight, coloring the refracted surface instead of covering it. `oklab true` (default) interpolates in perceptually uniform Oklab space instead of sRGB. Both modes have a size/depth pair (`linear-size` / `linear-depth` for `mode "linear"`, `radial-size` / `radial-depth` for `mode "radial"`): `size` (`0..1`) keeps the start/center color solid along that fraction before blending, and `depth` (`0..1`) scales its alpha.
-- **Per-rule blur & bevel**: `blur-passes` and `blur-offset` let individual window or layer rules override the global `blur {}` parameters (automatically switching to non-xray when they differ from global blur). `bevel-width` scales the refraction band relative to the surface, while `bevel-px` gives a predictable absolute width across small panels and large windows.
+- **Fully customizable optical knobs**: Choose between 4 crease-free bevel cross-sections (`squircle`, `convex`, `lip`, `prism`), tune physical refraction (`ior`, `thickness`, `refraction-scale`), 5-tap Cauchy prism `dispersion`, WWDC25 `edge-vibrancy` color spill, luminous `caustic-strength`, `rim-width` + `rim-iridescence`, wide radial `interior-warp` (`-5..5`), and optional `rim-over-window` top-coat overlay. Use `liquid-glass { off; }` in child rules to disable inherited glass.
+- **Tint**: `tint` works with or without `liquid-glass`. When refraction is enabled, the gradient is mixed into the glass with Beer-Lambert optical thickness before the screen-blended specular & rim highlight, coloring the refracted surface instead of covering it. `oklab true` (default) interpolates in perceptually uniform Oklab space instead of sRGB. Both modes have a size/depth pair (`linear-size` / `linear-depth` for `mode "linear"`, `radial-size` / `radial-depth` for `mode "radial"`): `size` (`0..1`) keeps the start/center color solid along that fraction before blending, and `depth` (`0..1`) scales its alpha.
+- **Per-rule blur & crease-free bevel**: `blur-passes` and `blur-offset` let individual window or layer rules override the global `blur {}` parameters (cached per-override in XRay). `bevel-px` gives a predictable physical bevel width across small panels and large windows using a crease-free smooth-max SDF (zero 45° corner miter seams regardless of corner radius).
 
 ### Keyboard-Driven Window Picker
 

@@ -45,6 +45,8 @@ pub struct EffectBuffer {
 
     /// Elements to be rendered on demand.
     elements: Elements,
+    /// Whether the most recently prepared offscreen buffer contained any render elements.
+    has_content: bool,
     /// Offscreen buffer where elements get rendered.
     offscreen: Option<Offscreen>,
     /// Blurring program, if available.
@@ -100,6 +102,7 @@ impl EffectBuffer {
             scale: Scale::from(1.),
             blur_options: BlurOptions::default(),
             elements: Elements::default(),
+            has_content: false,
             offscreen: None,
             blur: None,
             custom_blurs: HashMap::new(),
@@ -113,6 +116,14 @@ impl EffectBuffer {
 
     pub fn commit(&self) -> CommitCounter {
         self.commit_counter
+    }
+
+    /// Returns true if no elements are queued or rendered in this effect buffer.
+    pub fn is_empty(&self) -> bool {
+        match &self.elements {
+            Elements::New(elems) => elems.is_empty(),
+            Elements::Unchanged(_) => !self.has_content,
+        }
     }
 
     pub fn logical_size(&self) -> Size<f64, Logical> {
@@ -279,6 +290,8 @@ impl EffectBuffer {
                 return Ok(());
             }
         };
+
+        self.has_content = !elements.is_empty();
 
         let res = {
             let mut target = renderer

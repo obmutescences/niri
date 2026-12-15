@@ -297,25 +297,31 @@ layer-rule {
         }
 
         liquid-glass {
-            refraction-strength 20
-            power-factor 1.5
-            bevel-width 2.5
-            bevel-px 18
-            fringing 0.6
-            interior-warp 0.18
-            glow-weight 0.08
+            bevel-profile "lip"
+            bevel-px 24
+            ior 1.52
+            thickness 32
+            refraction-scale 1.5
+            bevel-clarity 0.90
+            dispersion 0.45
+            edge-vibrancy 1.35
+            frost 0.08
             rim-color "#ffffff"
-            rim-strength 0.8
-            edge-lighting 1.0
-            inner-shadow 0.15
-            sheen-color "#ffffff"
-            sheen-strength 0.25
+            rim-width 2.2
+            rim-strength 1.1
+            rim-iridescence 0.25
+            specular-strength 0.95
+            caustic-strength 0.85
+            light-angle 135
+            inner-shadow 0.10
+            interior-warp 0.0
+            rim-over-window false
         }
     }
 }
 ```
 
-`tint` is applied inside the background effect, so it colors the refracted glass instead of covering it. `bevel-px` sets an absolute edge-band width in logical pixels and overrides `bevel-width` when greater than zero.
+`tint` is applied inside the background effect, so it colors the refracted glass instead of covering it. `bevel-px` sets the physical bevel width in logical pixels, `bevel-profile` chooses `"squircle"`, `"convex"`, `"lip"`, or `"prism"`, and `liquid-glass { off; }` disables an inherited rule.
 
 See the [window effects page](./Window-Effects.md) for an overview of background effects.
 

@@ -87,6 +87,7 @@ pub struct XrayElement {
     noise: f32,
     saturation: f32,
     bg_color: Color32F,
+    is_overlay_pass: bool,
     program: Option<GlesTexProgram>,
     tint: Option<GlassTintOptions>,
     liquid_glass: Option<LiquidGlassOptions>,
@@ -140,8 +141,19 @@ impl Xray {
         let mut skip_backdrop = intersection_with_backdrop.is_none();
 
         let mut background = self.background[ctx.target as usize].borrow_mut();
+        let bg_empty = background.is_empty();
+        let any_ws_has_bg = self
+            .workspaces
+            .iter()
+            .any(|(ws_geo, bg_color)| {
+                bg_color.a() > 0.0 && ws_geo.intersection(geo_in_backdrop).is_some()
+            });
+
+        // Skip preparing/emitting the upper `background` pass completely when there are no
+        // non-backdrop Layer::Background surfaces and the workspace background is transparent.
+        // This halves GPU cost and avoids double-applying glass lighting/tint over `backdrop`.
         let prev = background.commit();
-        if background.prepare_with_blur(ctx.renderer, blur_options) {
+        if (!bg_empty || any_ws_has_bg) && background.prepare_with_blur(ctx.renderer, blur_options) {
             if background.commit() != prev {
                 trace!("background damaged");
             }
@@ -150,6 +162,10 @@ impl Xray {
             let buf_size = background.logical_size();
 
             for (ws_geo, bg_color) in &self.workspaces {
+                if bg_empty && bg_color.a() <= 0.0 {
+                    continue;
+                }
+
                 let crop = if bg_color.is_opaque() && ws_geo.contains_rect(geo_in_backdrop) {
                     skip_backdrop = true;
                     Some(geo_in_backdrop)
@@ -167,6 +183,8 @@ impl Xray {
                 {
                     skip_backdrop = true;
                 }
+
+                let is_overlay_pass = bg_color.a() <= 0.0 && intersection_with_backdrop.is_some();
 
                 let ws_zoom = ws_geo.size / buf_size;
 
@@ -199,6 +217,7 @@ impl Xray {
                     noise,
                     saturation,
                     bg_color: *bg_color,
+                    is_overlay_pass,
                     program: program.clone(),
                     tint: tint_options,
                     liquid_glass: liquid_glass_options,
@@ -252,6 +271,7 @@ impl Xray {
                 noise,
                 saturation,
                 bg_color: self.backdrop_color,
+                is_overlay_pass: false,
                 program: program.clone(),
                 tint: tint_options,
                 liquid_glass: liquid_glass_options,
@@ -276,6 +296,10 @@ impl XrayElement {
             ),
             Uniform::new("tex_sharp", 1i32),
             Uniform::new("has_sharp_tex", if has_sharp_tex { 1.0f32 } else { 0.0f32 }),
+            Uniform::new(
+                "is_overlay_pass",
+                if self.is_overlay_pass { 1.0f32 } else { 0.0f32 },
+            ),
             Uniform::new("noise", self.noise),
             Uniform::new("saturation", self.saturation),
             Uniform::new("bg_color", self.bg_color.components()),

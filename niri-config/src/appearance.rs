@@ -389,306 +389,206 @@ impl MergeWith<BlurPart> for Blur {
     }
 }
 
-#[derive(knuffel::DecodeScalar, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LiquidGlassPreset {
-    Liquid,
-    Frosted,
-    Crystal,
-    Acrylic,
-    Obsidian,
+#[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum LiquidGlassProfile {
+    /// Apple-style continuous-curvature convex squircle bevel (C2 smooth merge into flat center).
+    #[default]
+    Squircle,
+    /// Bold full-width convex dome bevel with fuller curvature across the whole bevel band.
+    Convex,
+    /// Raised outer meniscus lip with an inner concave dip (pronounced liquid droplet rim).
+    Lip,
+    /// Dual-ridge crystal prism bevel with two concentric light-catching bands.
+    Prism,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LiquidGlass {
-    pub refraction_strength: f64,
-    pub power_factor: f64,
-    pub refraction_power: f64,
-    pub glow_weight: f64,
-    /// Multiplier for the width of the edge band where refraction happens.
-    pub bevel_width: f64,
-    /// Absolute edge band width in logical pixels. Overrides `bevel_width` when > 0.
+    /// Disables liquid glass when `true` (allows overriding an earlier rule via `off`).
+    pub off: bool,
+    /// Bevel cross-section curve driving both Snell refraction and specular normals.
+    pub bevel_profile: LiquidGlassProfile,
+    /// Physical bevel width in logical pixels (0..256; gracefully clamped for small surfaces).
     pub bevel_px: f64,
-    /// RGB chromatic aberration amount at the edges.
-    pub fringing: f64,
-    /// Whole-surface lens warp (0 disables). Positive values magnify the center.
-    pub interior_warp: f64,
-    /// Color of the specular rim highlight.
-    pub rim_color: Color,
-    /// Strength multiplier for the rim highlight.
-    pub rim_strength: f64,
-    /// Strength multiplier for the luminance-adaptive edge boost.
-    pub edge_lighting: f64,
-    /// Strength of the dark inner edge shadow (0 disables).
-    pub inner_shadow: f64,
-    /// Color of the soft top sheen.
-    pub sheen_color: Color,
-    /// Strength of the soft top sheen (0 disables).
-    pub sheen_strength: f64,
-    /// Use physically-based analytic-SDF Snell refraction (true) or legacy simple refraction
-    /// (false).
-    pub physical_refraction: bool,
-    /// Physical index of refraction (glass ~1.45-1.52, water ~1.33, crystal ~1.65).
+    /// Physical index of refraction (1.0..3.0; water ~1.33, glass ~1.50, crystal ~1.7-2.4).
     pub ior: f64,
-    /// Optical glass thickness in logical pixels for Snell refraction projection.
+    /// Optical glass thickness in logical pixels (0..256) for height-weighted Snell projection.
     pub thickness: f64,
-    /// Blend towards the unblurred sharp background inside the bevel edge (0 = uniform blur, 1 =
-    /// crystal clear bevel).
+    /// Direct multiplier on bevel slope & refraction bend intensity (0..5; 1.0 natural, >2 bold).
+    pub refraction_scale: f64,
+    /// Blend towards the crisp unblurred background inside the meniscus bevel (0 = uniform blur,
+    /// 1 = crystal-clear refracted rim).
     pub bevel_clarity: f64,
-    /// Physical Cauchy spectral dispersion (0 falls back to legacy `fringing` scaling).
+    /// Physical Cauchy spectral dispersion (0..3; blue bends more than red, 5-tap spectrum when strong).
     pub dispersion: f64,
-    /// Automatically adapt glass legibility/vibrancy to bright vs dark backgrounds.
+    /// Color saturation ("Color Spill") boost inside the curved bevel meniscus (0..3; 1 = neutral).
+    pub edge_vibrancy: f64,
+    /// Subtle-to-bold translucent glass frost/milkiness lift (0..2).
+    pub frost: f64,
+    /// Color of the directional outer rim highlight, specular glints, caustics, and focus shimmer.
+    pub rim_color: Color,
+    /// Width of the crisp directional outer rim highlight in logical pixels (0..24).
+    pub rim_width: f64,
+    /// Strength of the directional outer rim highlight (0..5).
+    pub rim_strength: f64,
+    /// Thin-film Fresnel rainbow iridescence along the glass rim & top-coat (0..2; 0 disables).
+    pub rim_iridescence: f64,
+    /// Strength of meniscus Fresnel and dual-light specular reflections (0..5).
+    pub specular_strength: f64,
+    /// Strength of the luminous inner caustic light-concentration ring along the bevel (0..5).
+    pub caustic_strength: f64,
+    /// Key light azimuth in degrees (0..360; default 135 = top-left key + bottom-right bounce).
+    pub light_angle: f64,
+    /// Tight directional underside depth shadow opposite the key light (0..2; 0 disables).
+    pub inner_shadow: f64,
+    /// Smooth radial whole-surface lens warp (-5..5; positive magnifies center, negative pinches).
+    pub interior_warp: f64,
+    /// Automatically adapt glass luminosity and rim contrast to dark vs. bright backgrounds.
     pub adaptive_contrast: bool,
-    /// Interactive proximity glow along the glass bevel near the pointer (0 disables).
+    /// Interactive dynamic point-light reflection along the glass bevel near the pointer (0..5).
     pub cursor_glow: f64,
-    /// One-shot diagonal glass shimmer sweep when the window gains focus (0 disables).
+    /// Spread radius of the pointer proximity light in logical pixels (20..600).
+    pub cursor_glow_radius: f64,
+    /// One-shot diagonal glass shimmer sweep when the window gains focus (0..5).
     pub focus_shimmer: f64,
+    /// Render the outer directional rim, iridescence, pointer rim glint, and focus shimmer as a
+    /// top-coat overlay above the window surface so semi-opaque/opaque windows retain glossy edges.
+    pub rim_over_window: bool,
 }
 
 impl LiquidGlass {
-    pub fn from_preset(preset: LiquidGlassPreset) -> Self {
-        match preset {
-            LiquidGlassPreset::Liquid => Self {
-                refraction_strength: 14.0,
-                power_factor: 2.8,
-                refraction_power: 1.05,
-                glow_weight: 0.16,
-                bevel_width: 1.0,
-                bevel_px: 24.0,
-                fringing: 0.35,
-                interior_warp: 0.08,
-                rim_color: Color::from_rgba8_unpremul(255, 255, 255, 255),
-                rim_strength: 0.95,
-                edge_lighting: 1.05,
-                inner_shadow: 0.16,
-                sheen_color: Color::from_rgba8_unpremul(255, 255, 255, 255),
-                sheen_strength: 0.18,
-                physical_refraction: true,
-                ior: 1.48,
-                thickness: 22.0,
-                bevel_clarity: 0.85,
-                dispersion: 0.045,
-                adaptive_contrast: true,
-                cursor_glow: 0.35,
-                focus_shimmer: 0.5,
-            },
-            LiquidGlassPreset::Frosted => Self {
-                refraction_strength: 3.5,
-                power_factor: 2.2,
-                refraction_power: 0.65,
-                glow_weight: 0.08,
-                bevel_width: 1.0,
-                bevel_px: 12.0,
-                fringing: 0.05,
-                interior_warp: 0.0,
-                rim_color: Color::from_rgba8_unpremul(235, 244, 255, 200),
-                rim_strength: 0.45,
-                edge_lighting: 0.65,
-                inner_shadow: 0.08,
-                sheen_color: Color::from_rgba8_unpremul(255, 255, 255, 190),
-                sheen_strength: 0.10,
-                physical_refraction: true,
-                ior: 1.33,
-                thickness: 8.0,
-                bevel_clarity: 0.12,
-                dispersion: 0.0,
-                adaptive_contrast: true,
-                cursor_glow: 0.15,
-                focus_shimmer: 0.25,
-            },
-            LiquidGlassPreset::Crystal => Self {
-                refraction_strength: 24.0,
-                power_factor: 3.2,
-                refraction_power: 1.4,
-                glow_weight: 0.24,
-                bevel_width: 1.0,
-                bevel_px: 34.0,
-                fringing: 0.8,
-                interior_warp: 0.18,
-                rim_color: Color::from_rgba8_unpremul(235, 250, 255, 255),
-                rim_strength: 1.35,
-                edge_lighting: 1.4,
-                inner_shadow: 0.22,
-                sheen_color: Color::from_rgba8_unpremul(235, 248, 255, 255),
-                sheen_strength: 0.28,
-                physical_refraction: true,
-                ior: 1.62,
-                thickness: 26.0,
-                bevel_clarity: 0.96,
-                dispersion: 0.14,
-                adaptive_contrast: true,
-                cursor_glow: 0.5,
-                focus_shimmer: 0.75,
-            },
-            LiquidGlassPreset::Acrylic => Self {
-                refraction_strength: 1.2,
-                power_factor: 2.0,
-                refraction_power: 0.45,
-                glow_weight: 0.05,
-                bevel_width: 1.0,
-                bevel_px: 8.0,
-                fringing: 0.0,
-                interior_warp: 0.0,
-                rim_color: Color::from_rgba8_unpremul(255, 255, 255, 155),
-                rim_strength: 0.35,
-                edge_lighting: 0.4,
-                inner_shadow: 0.04,
-                sheen_color: Color::from_rgba8_unpremul(255, 255, 255, 140),
-                sheen_strength: 0.05,
-                physical_refraction: true,
-                ior: 1.25,
-                thickness: 4.0,
-                bevel_clarity: 0.0,
-                dispersion: 0.0,
-                adaptive_contrast: true,
-                cursor_glow: 0.18,
-                focus_shimmer: 0.2,
-            },
-            LiquidGlassPreset::Obsidian => Self {
-                refraction_strength: 12.0,
-                power_factor: 3.2,
-                refraction_power: 1.0,
-                glow_weight: 0.16,
-                bevel_width: 1.0,
-                bevel_px: 22.0,
-                fringing: 0.25,
-                interior_warp: 0.05,
-                rim_color: Color::from_rgba8_unpremul(120, 210, 255, 245),
-                rim_strength: 1.05,
-                edge_lighting: 1.25,
-                inner_shadow: 0.65,
-                sheen_color: Color::from_rgba8_unpremul(130, 210, 255, 190),
-                sheen_strength: 0.16,
-                physical_refraction: true,
-                ior: 1.54,
-                thickness: 20.0,
-                bevel_clarity: 0.70,
-                dispersion: 0.03,
-                adaptive_contrast: true,
-                cursor_glow: 0.45,
-                focus_shimmer: 0.55,
-            },
-        }
+    pub fn is_active(&self) -> bool {
+        !self.off
     }
 }
 
 impl Default for LiquidGlass {
     fn default() -> Self {
         Self {
-            refraction_strength: 1.0,
-            power_factor: 3.0,
-            refraction_power: 1.0,
-            glow_weight: 0.08,
-            bevel_width: 1.0,
-            bevel_px: 0.0,
-            interior_warp: 0.0,
-            fringing: 0.3,
+            off: false,
+            bevel_profile: LiquidGlassProfile::Squircle,
+            bevel_px: 24.0,
+            ior: 1.52,
+            thickness: 32.0,
+            refraction_scale: 1.5,
+            bevel_clarity: 0.90,
+            dispersion: 0.45,
+            edge_vibrancy: 1.35,
+            frost: 0.08,
             rim_color: Color::from_rgba8_unpremul(255, 255, 255, 255),
-            rim_strength: 1.0,
-            edge_lighting: 1.0,
-            inner_shadow: 0.0,
-            sheen_color: Color::from_rgba8_unpremul(255, 255, 255, 255),
-            sheen_strength: 0.0,
-            physical_refraction: true,
-            ior: 1.45,
-            thickness: 16.0,
-            bevel_clarity: 0.65,
-            dispersion: 0.0,
+            rim_width: 2.2,
+            rim_strength: 1.1,
+            rim_iridescence: 0.0,
+            specular_strength: 0.95,
+            caustic_strength: 0.85,
+            light_angle: 135.0,
+            inner_shadow: 0.10,
+            interior_warp: 0.0,
             adaptive_contrast: true,
             cursor_glow: 0.0,
+            cursor_glow_radius: 180.0,
             focus_shimmer: 0.0,
+            rim_over_window: false,
         }
     }
 }
 
 #[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
 pub struct LiquidGlassPart {
-    #[knuffel(child, unwrap(argument))]
-    pub preset: Option<LiquidGlassPreset>,
-    #[knuffel(child, unwrap(argument))]
-    pub refraction_strength: Option<FloatOrInt<0, 100>>,
-    #[knuffel(child, unwrap(argument))]
-    pub power_factor: Option<FloatOrInt<1, 10>>,
-    #[knuffel(child, unwrap(argument))]
-    pub refraction_power: Option<FloatOrInt<0, 100>>,
-    #[knuffel(child, unwrap(argument))]
-    pub glow_weight: Option<FloatOrInt<-100, 100>>,
-    #[knuffel(child, unwrap(argument))]
-    pub bevel_width: Option<FloatOrInt<0, 20>>,
-    #[knuffel(child, unwrap(argument))]
-    pub bevel_px: Option<FloatOrInt<0, 1024>>,
-    #[knuffel(child, unwrap(argument))]
-    pub fringing: Option<FloatOrInt<0, 10>>,
-    #[knuffel(child, unwrap(argument))]
-    pub interior_warp: Option<FloatOrInt<-100, 100>>,
     #[knuffel(child)]
-    pub rim_color: Option<Color>,
-    #[knuffel(child, unwrap(argument))]
-    pub rim_strength: Option<FloatOrInt<0, 10>>,
-    #[knuffel(child, unwrap(argument))]
-    pub edge_lighting: Option<FloatOrInt<0, 10>>,
-    #[knuffel(child, unwrap(argument))]
-    pub inner_shadow: Option<FloatOrInt<0, 1>>,
+    pub off: bool,
     #[knuffel(child)]
-    pub sheen_color: Option<Color>,
+    pub on: bool,
     #[knuffel(child, unwrap(argument))]
-    pub sheen_strength: Option<FloatOrInt<0, 10>>,
+    pub bevel_profile: Option<LiquidGlassProfile>,
     #[knuffel(child, unwrap(argument))]
-    pub physical_refraction: Option<bool>,
+    pub bevel_px: Option<FloatOrInt<0, 256>>,
     #[knuffel(child, unwrap(argument))]
     pub ior: Option<FloatOrInt<1, 3>>,
     #[knuffel(child, unwrap(argument))]
     pub thickness: Option<FloatOrInt<0, 256>>,
     #[knuffel(child, unwrap(argument))]
+    pub refraction_scale: Option<FloatOrInt<0, 5>>,
+    #[knuffel(child, unwrap(argument))]
     pub bevel_clarity: Option<FloatOrInt<0, 1>>,
     #[knuffel(child, unwrap(argument))]
-    pub dispersion: Option<FloatOrInt<0, 1>>,
+    pub dispersion: Option<FloatOrInt<0, 3>>,
+    #[knuffel(child, unwrap(argument))]
+    pub edge_vibrancy: Option<FloatOrInt<0, 3>>,
+    #[knuffel(child, unwrap(argument))]
+    pub frost: Option<FloatOrInt<0, 2>>,
+    #[knuffel(child)]
+    pub rim_color: Option<Color>,
+    #[knuffel(child, unwrap(argument))]
+    pub rim_width: Option<FloatOrInt<0, 24>>,
+    #[knuffel(child, unwrap(argument))]
+    pub rim_strength: Option<FloatOrInt<0, 5>>,
+    #[knuffel(child, unwrap(argument))]
+    pub rim_iridescence: Option<FloatOrInt<0, 2>>,
+    #[knuffel(child, unwrap(argument))]
+    pub specular_strength: Option<FloatOrInt<0, 5>>,
+    #[knuffel(child, unwrap(argument))]
+    pub caustic_strength: Option<FloatOrInt<0, 5>>,
+    #[knuffel(child, unwrap(argument))]
+    pub light_angle: Option<FloatOrInt<0, 360>>,
+    #[knuffel(child, unwrap(argument))]
+    pub inner_shadow: Option<FloatOrInt<0, 2>>,
+    #[knuffel(child, unwrap(argument))]
+    pub interior_warp: Option<FloatOrInt<-5, 5>>,
     #[knuffel(child, unwrap(argument))]
     pub adaptive_contrast: Option<bool>,
     #[knuffel(child, unwrap(argument))]
-    pub cursor_glow: Option<FloatOrInt<0, 2>>,
+    pub cursor_glow: Option<FloatOrInt<0, 5>>,
     #[knuffel(child, unwrap(argument))]
-    pub focus_shimmer: Option<FloatOrInt<0, 2>>,
+    pub cursor_glow_radius: Option<FloatOrInt<20, 600>>,
+    #[knuffel(child, unwrap(argument))]
+    pub focus_shimmer: Option<FloatOrInt<0, 5>>,
+    #[knuffel(child, unwrap(argument))]
+    pub rim_over_window: Option<bool>,
 }
 
 impl MergeWith<LiquidGlassPart> for LiquidGlass {
     fn merge_with(&mut self, part: &LiquidGlassPart) {
-        if let Some(preset) = part.preset {
-            *self = Self::from_preset(preset);
+        self.off |= part.off;
+        if part.on {
+            self.off = false;
+        }
+
+        if let Some(x) = part.bevel_profile {
+            self.bevel_profile = x;
         }
 
         merge!(
             (self, part),
-            refraction_strength,
-            power_factor,
-            refraction_power,
-            glow_weight,
-            bevel_width,
             bevel_px,
-            fringing,
-            interior_warp,
-            rim_strength,
-            edge_lighting,
-            inner_shadow,
-            sheen_strength,
             ior,
             thickness,
+            refraction_scale,
             bevel_clarity,
             dispersion,
+            edge_vibrancy,
+            frost,
+            rim_width,
+            rim_strength,
+            rim_iridescence,
+            specular_strength,
+            caustic_strength,
+            light_angle,
+            inner_shadow,
+            interior_warp,
             cursor_glow,
+            cursor_glow_radius,
             focus_shimmer,
         );
 
         if let Some(x) = part.rim_color {
             self.rim_color = x;
         }
-        if let Some(x) = part.sheen_color {
-            self.sheen_color = x;
-        }
-        if let Some(x) = part.physical_refraction {
-            self.physical_refraction = x;
-        }
         if let Some(x) = part.adaptive_contrast {
             self.adaptive_contrast = x;
+        }
+        if let Some(x) = part.rim_over_window {
+            self.rim_over_window = x;
         }
     }
 }
@@ -1828,18 +1728,28 @@ mod tests {
                         linear-depth 0.75
                     }
                     liquid-glass {
-                        refraction-strength 1.0
-                        power-factor 3.0
-                        refraction-power 1.5
-                        bevel-width 2.5
-                        bevel-px 18
-                        fringing 0.6
+                        bevel-profile "prism"
+                        bevel-px 36
+                        ior 2.2
+                        thickness 64
+                        refraction-scale 2.5
+                        bevel-clarity 0.95
+                        dispersion 1.4
+                        edge-vibrancy 1.8
+                        frost 0.25
                         rim-color "#f0e0d0"
-                        rim-strength 0.75
-                        edge-lighting 0.5
-                        inner-shadow 0.25
-                        sheen-color "#ffffff"
-                        sheen-strength 0.4
+                        rim-width 4.0
+                        rim-strength 2.2
+                        rim-iridescence 0.75
+                        specular-strength 2.0
+                        caustic-strength 1.8
+                        light-angle 120
+                        inner-shadow 0.4
+                        interior-warp 2.5
+                        cursor-glow 2.0
+                        cursor-glow-radius 260
+                        focus-shimmer 1.8
+                        rim-over-window true
                     }
                 }
             }
@@ -1866,42 +1776,85 @@ mod tests {
         assert_eq!(tint.linear_depth, Some(FloatOrInt(0.75)));
 
         let lg = rule.background_effect.liquid_glass.unwrap();
-        assert_eq!(lg.refraction_strength, Some(FloatOrInt(1.0)));
-        assert_eq!(lg.power_factor, Some(FloatOrInt(3.0)));
-        assert_eq!(lg.refraction_power, Some(FloatOrInt(1.5)));
-        assert_eq!(lg.bevel_width, Some(FloatOrInt(2.5)));
-        assert_eq!(lg.bevel_px, Some(FloatOrInt(18.0)));
-        assert_eq!(lg.fringing, Some(FloatOrInt(0.6)));
+        assert_eq!(lg.bevel_profile, Some(LiquidGlassProfile::Prism));
+        assert_eq!(lg.bevel_px, Some(FloatOrInt(36.0)));
+        assert_eq!(lg.ior, Some(FloatOrInt(2.2)));
+        assert_eq!(lg.thickness, Some(FloatOrInt(64.0)));
+        assert_eq!(lg.refraction_scale, Some(FloatOrInt(2.5)));
+        assert_eq!(lg.bevel_clarity, Some(FloatOrInt(0.95)));
+        assert_eq!(lg.dispersion, Some(FloatOrInt(1.4)));
+        assert_eq!(lg.edge_vibrancy, Some(FloatOrInt(1.8)));
+        assert_eq!(lg.frost, Some(FloatOrInt(0.25)));
         assert_eq!(
             lg.rim_color,
             Some(Color::from_rgba8_unpremul(240, 224, 208, 255))
         );
-        assert_eq!(lg.rim_strength, Some(FloatOrInt(0.75)));
-        assert_eq!(lg.edge_lighting, Some(FloatOrInt(0.5)));
-        assert_eq!(lg.inner_shadow, Some(FloatOrInt(0.25)));
-        assert_eq!(
-            lg.sheen_color,
-            Some(Color::from_rgba8_unpremul(255, 255, 255, 255))
-        );
-        assert_eq!(lg.sheen_strength, Some(FloatOrInt(0.4)));
+        assert_eq!(lg.rim_width, Some(FloatOrInt(4.0)));
+        assert_eq!(lg.rim_strength, Some(FloatOrInt(2.2)));
+        assert_eq!(lg.rim_iridescence, Some(FloatOrInt(0.75)));
+        assert_eq!(lg.specular_strength, Some(FloatOrInt(2.0)));
+        assert_eq!(lg.caustic_strength, Some(FloatOrInt(1.8)));
+        assert_eq!(lg.light_angle, Some(FloatOrInt(120.0)));
+        assert_eq!(lg.inner_shadow, Some(FloatOrInt(0.4)));
+        assert_eq!(lg.interior_warp, Some(FloatOrInt(2.5)));
+        assert_eq!(lg.cursor_glow, Some(FloatOrInt(2.0)));
+        assert_eq!(lg.cursor_glow_radius, Some(FloatOrInt(260.0)));
+        assert_eq!(lg.focus_shimmer, Some(FloatOrInt(1.8)));
+        assert_eq!(lg.rim_over_window, Some(true));
     }
 
     #[test]
-    fn liquid_glass_defaults() {
+    fn liquid_glass_defaults_and_off_override() {
         let lg = LiquidGlass::default();
-        assert_eq!(lg.refraction_power, 1.0);
-        assert_eq!(lg.bevel_width, 1.0);
-        assert_eq!(lg.bevel_px, 0.0);
-        assert_eq!(lg.fringing, 0.3);
-        assert_eq!(lg.rim_strength, 1.0);
-        assert_eq!(lg.edge_lighting, 1.0);
-        assert_eq!(lg.inner_shadow, 0.0);
-        assert_eq!(lg.sheen_strength, 0.0);
-        assert!(lg.physical_refraction);
-        assert_eq!(lg.ior, 1.45);
-        assert_eq!(lg.thickness, 16.0);
-        assert_eq!(lg.bevel_clarity, 0.65);
+        assert!(lg.is_active());
+        assert_eq!(lg.bevel_profile, LiquidGlassProfile::Squircle);
+        assert_eq!(lg.bevel_px, 24.0);
+        assert_eq!(lg.ior, 1.52);
+        assert_eq!(lg.thickness, 32.0);
+        assert_eq!(lg.refraction_scale, 1.5);
+        assert_eq!(lg.bevel_clarity, 0.90);
+        assert_eq!(lg.dispersion, 0.45);
+        assert_eq!(lg.edge_vibrancy, 1.35);
+        assert_eq!(lg.frost, 0.08);
+        assert_eq!(lg.rim_width, 2.2);
+        assert_eq!(lg.rim_strength, 1.1);
+        assert_eq!(lg.rim_iridescence, 0.0);
+        assert_eq!(lg.specular_strength, 0.95);
+        assert_eq!(lg.caustic_strength, 0.85);
+        assert_eq!(lg.light_angle, 135.0);
+        assert_eq!(lg.inner_shadow, 0.10);
+        assert_eq!(lg.interior_warp, 0.0);
         assert!(lg.adaptive_contrast);
+        assert_eq!(lg.cursor_glow_radius, 180.0);
+        assert!(!lg.rim_over_window);
+
+        let config = Config::parse_mem(
+            r##"
+            window-rule {
+                background-effect {
+                    liquid-glass {
+                        bevel-profile "lip"
+                        refraction-scale 2.2
+                    }
+                }
+            }
+            window-rule {
+                match app-id="^mpv$"
+                background-effect {
+                    liquid-glass {
+                        off
+                    }
+                }
+            }
+            "##,
+        )
+        .unwrap();
+
+        let mut effect = BackgroundEffect::default();
+        effect.merge_with(&config.window_rules[0].background_effect);
+        assert!(effect.liquid_glass.unwrap().is_active());
+        effect.merge_with(&config.window_rules[1].background_effect);
+        assert!(!effect.liquid_glass.unwrap().is_active());
 
         let tint = BackgroundTint::default();
         assert_eq!(tint.linear_size, 0.0);
@@ -1913,7 +1866,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_liquid_glass_preset_and_blur_overrides() {
+    fn parse_liquid_glass_blur_overrides_and_wide_ranges() {
         let config = Config::parse_mem(
             r##"
             window-rule {
@@ -1928,10 +1881,13 @@ mod tests {
                         oklab false
                     }
                     liquid-glass {
-                        preset "crystal"
+                        bevel-profile "lip"
+                        ior 2.4
+                        thickness 96
+                        interior-warp -3.5
                         bevel-clarity 0.8
-                        cursor-glow 0.3
-                        focus-shimmer 0.5
+                        cursor-glow 3.0
+                        focus-shimmer 2.5
                     }
                 }
             }
@@ -1945,11 +1901,12 @@ mod tests {
         assert_eq!(effect.blur_offset, Some(4.5));
         assert!(!effect.tint.unwrap().oklab);
         let lg = effect.liquid_glass.unwrap();
-        // Preset values carried over unless explicitly overridden.
-        assert_eq!(lg.ior, 1.62);
-        assert_eq!(lg.thickness, 26.0);
+        assert_eq!(lg.bevel_profile, LiquidGlassProfile::Lip);
+        assert_eq!(lg.ior, 2.4);
+        assert_eq!(lg.thickness, 96.0);
+        assert_eq!(lg.interior_warp, -3.5);
         assert_eq!(lg.bevel_clarity, 0.8);
-        assert_eq!(lg.cursor_glow, 0.3);
-        assert_eq!(lg.focus_shimmer, 0.5);
+        assert_eq!(lg.cursor_glow, 3.0);
+        assert_eq!(lg.focus_shimmer, 2.5);
     }
 }

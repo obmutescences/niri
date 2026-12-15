@@ -1,4 +1,5 @@
 use core::f64;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use niri_config::utils::MergeWith as _;
@@ -26,6 +27,9 @@ use crate::render_helpers::background_effect::BackgroundEffectElement;
 use crate::render_helpers::border::BorderRenderElement;
 use crate::render_helpers::clipped_surface::{ClippedSurfaceRenderElement, RoundedCornerDamage};
 use crate::render_helpers::damage::ExtraDamage;
+use crate::render_helpers::liquid_glass::{
+    pointer_pos_in_local, GlassRimOverlay, LiquidGlassOptions,
+};
 use crate::render_helpers::offscreen::{OffscreenBuffer, OffscreenRenderElement};
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::resize::ResizeRenderElement;
@@ -119,6 +123,9 @@ pub struct Tile<W: LayoutElement> {
 
     /// Extra damage for clipped surface corner radius changes.
     rounded_corner_damage: RoundedCornerDamage,
+
+    /// Optional top-coat Liquid Glass rim overlay (`rim-over-window`).
+    glass_rim: RefCell<GlassRimOverlay>,
 
     /// The view size for the tile's workspace.
     ///
@@ -232,6 +239,7 @@ impl<W: LayoutElement> Tile<W> {
             interactive_move_offset: Point::from((0., 0.)),
             unmap_snapshot: None,
             rounded_corner_damage: Default::default(),
+            glass_rim: RefCell::new(GlassRimOverlay::new()),
             view_size,
             scale,
             clock,
@@ -742,7 +750,7 @@ impl<W: LayoutElement> Tile<W> {
         let has_liquid_glass_shimmer = rules
             .background_effect
             .liquid_glass
-            .is_some_and(|lg| lg.focus_shimmer > 0.0);
+            .is_some_and(|lg| lg.is_active() && lg.focus_shimmer > 0.0);
 
         let ctx = FocusTriggerContext {
             is_focused,
@@ -1209,6 +1217,36 @@ impl<W: LayoutElement> Tile<W> {
                 xray_pos,
                 &mut |elem| push(elem.into()),
             );
+        }
+
+        // Optional top-coat Liquid Glass rim overlay (`rim-over-window`) rendered above the
+        // window surface (below popups) so semi-opaque and opaque windows keep crisp glass rims.
+        if fullscreen_progress < 1. && GlassRimOverlay::has_shader(ctx.renderer) {
+            if let Some(lg) = rules
+                .background_effect
+                .liquid_glass
+                .filter(|lg| lg.is_active() && lg.rim_over_window)
+            {
+                let win_origin = xray_pos.pos_in_backdrop.upscale(xray_pos.zoom);
+                let cursor_pos_px = pointer_pos_in_local(
+                    ctx.xray.and_then(|x| x.pointer_pos),
+                    win_origin,
+                    Point::new(0., 0.),
+                    xray_pos.zoom,
+                );
+                let rim_alpha = (1. - fullscreen_progress as f32).clamp(0., 1.);
+                if let Some(elem) = self.glass_rim.borrow_mut().render(
+                    area,
+                    radius,
+                    self.scale as f32,
+                    rim_alpha,
+                    LiquidGlassOptions::from(lg),
+                    cursor_pos_px,
+                    focus_shimmer_progress,
+                ) {
+                    push(elem.into());
+                }
+            }
         }
 
         // If we're resizing, try to render a shader, or a fallback.

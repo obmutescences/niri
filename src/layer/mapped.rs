@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use niri_config::utils::MergeWith as _;
 use niri_config::{Config, LayerRule};
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
@@ -12,7 +14,11 @@ use crate::animation::Clock;
 use crate::layout::shadow::Shadow;
 use crate::niri_render_elements;
 use crate::render_helpers::background_effect::BackgroundEffectElement;
+use crate::render_helpers::liquid_glass::{
+    pointer_pos_in_local, GlassRimOverlay, LiquidGlassOptions,
+};
 use crate::render_helpers::renderer::NiriRenderer;
+use crate::render_helpers::shader_element::ShaderRenderElement;
 use crate::render_helpers::shadow::ShadowRenderElement;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::surface::push_elements_from_surface_tree;
@@ -42,6 +48,9 @@ pub struct MappedLayer {
     /// The shadow around the surface.
     shadow: Shadow,
 
+    /// Optional top-coat Liquid Glass rim overlay (`rim-over-window`).
+    glass_rim: RefCell<GlassRimOverlay>,
+
     /// The blur config, passed for background effect rendering.
     blur_config: niri_config::Blur,
 
@@ -60,6 +69,7 @@ niri_render_elements! {
         Wayland = WaylandSurfaceRenderElement<R>,
         SolidColor = SolidColorRenderElement,
         Shadow = ShadowRenderElement,
+        GlassRim = ShaderRenderElement,
         BackgroundEffect = BackgroundEffectElement,
     }
 }
@@ -88,6 +98,7 @@ impl MappedLayer {
             view_size,
             scale,
             shadow: Shadow::new(shadow_config),
+            glass_rim: RefCell::new(GlassRimOverlay::new()),
             blur_config: config.blur,
             clock,
         }
@@ -204,11 +215,43 @@ impl MappedLayer {
         let xray_pos = xray_pos.offset(bob_offset);
 
         let surface = self.surface.wl_surface();
+        let rounded_loc = location.to_physical_precise_round(scale).to_logical(scale);
+        let geometry = Rectangle::new(rounded_loc, self.block_out_buffer.size());
+        let radius = self.rules.geometry_corner_radius.unwrap_or_default();
+
+        // Optional top-coat Liquid Glass rim overlay rendered above the layer surface.
+        if GlassRimOverlay::has_shader(ctx.renderer) {
+            if let Some(lg) = self
+                .rules
+                .background_effect
+                .liquid_glass
+                .filter(|lg| lg.is_active() && lg.rim_over_window)
+            {
+                let win_origin = xray_pos.pos_in_backdrop.upscale(xray_pos.zoom);
+                let cursor_pos_px = pointer_pos_in_local(
+                    ctx.xray.and_then(|x| x.pointer_pos),
+                    win_origin,
+                    Point::new(0., 0.),
+                    xray_pos.zoom,
+                );
+                if let Some(elem) = self.glass_rim.borrow_mut().render(
+                    geometry,
+                    radius,
+                    self.scale as f32,
+                    1.0,
+                    LiquidGlassOptions::from(lg),
+                    cursor_pos_px,
+                    0.0,
+                ) {
+                    push(elem.into());
+                }
+            }
+        }
 
         let should_block_out = ctx.target.should_block_out(self.rules.block_out_from);
         if should_block_out {
             // Round to physical pixels.
-            let location = location.to_physical_precise_round(scale).to_logical(scale);
+            let location = rounded_loc;
 
             // FIXME: take geometry-corner-radius into account.
             let elem = SolidColorRenderElement::from_buffer(
@@ -233,14 +276,12 @@ impl MappedLayer {
             );
         }
 
-        let location = location.to_physical_precise_round(scale).to_logical(scale);
+        let location = rounded_loc;
         self.shadow
             .render(ctx.renderer, location, &mut |elem| push(elem.into()));
 
-        let geometry = Rectangle::new(location, self.block_out_buffer.size());
         let surface_off = Point::new(0., 0.); // No geometry on layer surfaces.
         let surface_anim_scale = Scale::from(1.);
-        let radius = self.rules.geometry_corner_radius.unwrap_or_default();
         background_effect::render_for_tile(
             ctx.as_gles(),
             ns,

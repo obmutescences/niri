@@ -174,14 +174,10 @@ impl FramebufferEffectElement {
             let passes = b.passes.clamp(1, 6);
             b.offset * f64::from(1u32 << (passes - 1))
         });
-        let glass_halo = self.liquid_glass.map_or(0.0, |lg| {
-            if lg.refraction_strength > 0.0 || lg.interior_warp.abs() > 0.0001 {
-                lg.thickness.max(lg.bevel_px).max(16.0)
-            } else {
-                0.0
-            }
-        });
-        (blur_halo + glass_halo).clamp(0.0, 48.0)
+        let glass_halo = self
+            .liquid_glass
+            .map_or(0.0, |lg| lg.max_refraction_halo_px());
+        (blur_halo + glass_halo).clamp(0.0, 104.0)
     }
 
     fn compute_input_to_clip_geo(
@@ -258,6 +254,7 @@ impl FramebufferEffectElement {
             Uniform::new("geo_to_tex_linear", geo_to_tex_linear(input_to_clip_geo)),
             Uniform::new("tex_sharp", 1i32),
             Uniform::new("has_sharp_tex", if has_sharp_tex { 1.0f32 } else { 0.0f32 }),
+            Uniform::new("is_overlay_pass", 0.0f32),
             Uniform::new("noise", self.noise),
             Uniform::new("saturation", self.saturation),
             Uniform::new("bg_color", [0f32, 0., 0., 0.]),

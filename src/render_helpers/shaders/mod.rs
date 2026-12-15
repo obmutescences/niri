@@ -13,6 +13,7 @@ use crate::render_helpers::blur::BlurProgram;
 pub struct Shaders {
     pub border: Option<ShaderProgram>,
     pub shadow: Option<ShaderProgram>,
+    pub glass_rim: Option<ShaderProgram>,
     pub picker_card: Option<ShaderProgram>,
     pub picker_glass: Option<ShaderProgram>,
     pub picker_blur: Option<GlesTexProgram>,
@@ -32,6 +33,7 @@ pub struct Shaders {
 pub enum ProgramType {
     Border,
     Shadow,
+    GlassRim,
     PickerCard,
     PickerGlass,
     TileFocus,
@@ -91,6 +93,34 @@ impl Shaders {
         )
         .map_err(|err| {
             warn!("error compiling shadow shader: {err:?}");
+        })
+        .ok();
+
+        let glass_rim = ShaderProgram::compile(
+            renderer,
+            concat!(
+                include_str!("glass_rim.frag"),
+                include_str!("rounding_alpha.frag")
+            ),
+            &[
+                UniformName::new("geo_size", UniformType::_2f),
+                UniformName::new("corner_radius", UniformType::_4f),
+                UniformName::new("lg_bevel_px", UniformType::_1f),
+                UniformName::new("lg_rim_color", UniformType::_4f),
+                UniformName::new("lg_rim_width", UniformType::_1f),
+                UniformName::new("lg_rim_strength", UniformType::_1f),
+                UniformName::new("lg_rim_iridescence", UniformType::_1f),
+                UniformName::new("lg_light_angle", UniformType::_1f),
+                UniformName::new("lg_cursor_glow", UniformType::_1f),
+                UniformName::new("lg_cursor_glow_radius", UniformType::_1f),
+                UniformName::new("lg_cursor_pos", UniformType::_2f),
+                UniformName::new("lg_focus_shimmer", UniformType::_1f),
+                UniformName::new("lg_focus_progress", UniformType::_1f),
+            ],
+            &[],
+        )
+        .map_err(|err| {
+            warn!("error compiling glass rim shader: {err:?}");
         })
         .ok();
 
@@ -243,6 +273,7 @@ impl Shaders {
                     UniformName::new("geo_to_tex_linear", UniformType::_4f),
                     UniformName::new("tex_sharp", UniformType::_1i),
                     UniformName::new("has_sharp_tex", UniformType::_1f),
+                    UniformName::new("is_overlay_pass", UniformType::_1f),
                     UniformName::new("noise", UniformType::_1f),
                     UniformName::new("saturation", UniformType::_1f),
                     UniformName::new("bg_color", UniformType::_4f),
@@ -257,30 +288,31 @@ impl Shaders {
                     UniformName::new("tint_radial_depth", UniformType::_1f),
                     UniformName::new("tint_oklab", UniformType::_1f),
                     UniformName::new("lg_enabled", UniformType::_1f),
-                    UniformName::new("lg_refraction_strength", UniformType::_1f),
-                    UniformName::new("lg_power_factor", UniformType::_1f),
-                    UniformName::new("lg_refraction_power", UniformType::_1f),
-                    UniformName::new("lg_physical_refraction", UniformType::_1f),
-                    UniformName::new("lg_glow_weight", UniformType::_1f),
-                    UniformName::new("lg_edge_lighting", UniformType::_1f),
-                    UniformName::new("lg_fringing", UniformType::_1f),
-                    UniformName::new("lg_bevel_width", UniformType::_1f),
+                    UniformName::new("lg_bevel_profile", UniformType::_1f),
                     UniformName::new("lg_bevel_px", UniformType::_1f),
-                    UniformName::new("lg_interior_warp", UniformType::_1f),
-                    UniformName::new("lg_rim_color", UniformType::_4f),
-                    UniformName::new("lg_rim_strength", UniformType::_1f),
-                    UniformName::new("lg_inner_shadow", UniformType::_1f),
-                    UniformName::new("lg_sheen_color", UniformType::_4f),
-                    UniformName::new("lg_sheen_strength", UniformType::_1f),
                     UniformName::new("lg_ior", UniformType::_1f),
                     UniformName::new("lg_thickness", UniformType::_1f),
+                    UniformName::new("lg_refraction_scale", UniformType::_1f),
                     UniformName::new("lg_bevel_clarity", UniformType::_1f),
                     UniformName::new("lg_dispersion", UniformType::_1f),
+                    UniformName::new("lg_edge_vibrancy", UniformType::_1f),
+                    UniformName::new("lg_frost", UniformType::_1f),
+                    UniformName::new("lg_rim_color", UniformType::_4f),
+                    UniformName::new("lg_rim_width", UniformType::_1f),
+                    UniformName::new("lg_rim_strength", UniformType::_1f),
+                    UniformName::new("lg_rim_iridescence", UniformType::_1f),
+                    UniformName::new("lg_specular_strength", UniformType::_1f),
+                    UniformName::new("lg_caustic_strength", UniformType::_1f),
+                    UniformName::new("lg_light_angle", UniformType::_1f),
+                    UniformName::new("lg_inner_shadow", UniformType::_1f),
+                    UniformName::new("lg_interior_warp", UniformType::_1f),
                     UniformName::new("lg_adaptive_contrast", UniformType::_1f),
                     UniformName::new("lg_cursor_glow", UniformType::_1f),
+                    UniformName::new("lg_cursor_glow_radius", UniformType::_1f),
                     UniformName::new("lg_cursor_pos", UniformType::_2f),
                     UniformName::new("lg_focus_shimmer", UniformType::_1f),
                     UniformName::new("lg_focus_progress", UniformType::_1f),
+                    UniformName::new("lg_rim_over_window", UniformType::_1f),
                 ],
             )
             .map_err(|err| {
@@ -313,6 +345,7 @@ impl Shaders {
         Self {
             border,
             shadow,
+            glass_rim,
             picker_card,
             picker_glass,
             picker_blur,
@@ -367,6 +400,7 @@ impl Shaders {
         match program {
             ProgramType::Border => self.border.clone(),
             ProgramType::Shadow => self.shadow.clone(),
+            ProgramType::GlassRim => self.glass_rim.clone(),
             ProgramType::PickerCard => self.picker_card.clone(),
             ProgramType::PickerGlass => self.picker_glass.clone(),
             ProgramType::TileFocus => self.tile_focus.clone(),

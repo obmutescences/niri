@@ -574,17 +574,16 @@ window-picker {
 
 // Liquid glass example: a tinted, refractive panel behind a window.
 // `tint` is independent of refraction: it works on plain blurred surfaces too.
-// interior-warp bends the WHOLE surface like a lens (not just the edge band);
-// positive values magnify the center, negative pinch it. 0 disables. Try 0.1-0.3;
-// large values smear content near the corners.
+// `bevel-profile` chooses the optical rim cross-section ("squircle" | "convex" | "lip").
+// `rim-over-window true` also renders the crisp 1.5px directional rim above the window surface.
 // window-rule {
 //     match app-id="^org.wezfurlong.wezterm$"
 //     background-effect {
 //         blur true
-//         // Optional per-rule blur override (automatically uses non-xray when different from global):
+//         // Optional per-rule blur override (XRay caches per-override blurred wallpapers):
 //         // blur-passes 3
 //         // blur-offset 3.5
-//         saturation 1.15
+//         saturation 1.35
 //         tint {
 //             from "#0b1a1fcc"
 //             to "#1f4a5acc"
@@ -600,26 +599,30 @@ window-picker {
 //             // radial-depth 0.8   // center color alpha multiplier
 //         }
 //         liquid-glass {
-//             // One-line material presets: "liquid" | "frosted" | "crystal" | "acrylic" | "obsidian"
-//             // Any explicit field below overrides the preset.
-//             preset "liquid"
-//             physical-refraction true
-//             ior 1.48
-//             thickness 20
-//             bevel-clarity 0.78    // Clear sharp refraction in bevel + frosted interior
-//             dispersion 0.045      // Physical RGB chromatic dispersion
-//             adaptive-contrast true
-//             cursor-glow 0.25      // Interactive bevel glow near pointer
-//             focus-shimmer 0.45    // One-shot diagonal glass sheen sweep on focus gain
-//             refraction-strength 12
-//             bevel-px 20
-//             interior-warp 0.08
-//             rim-color "#ffffff"
-//             rim-strength 0.9
-//             edge-lighting 1.0
-//             inner-shadow 0.16
-//             sheen-color "#ffffff"
-//             sheen-strength 0.18
+//             // Use `off` in a more-specific rule to disable inherited liquid-glass.
+//             bevel-profile "lip"      // "squircle" | "convex" | "lip" | "prism"
+//             bevel-px 24              // physical bevel width in logical px (0-256)
+//             ior 1.52                 // physical refractive index (1.0-3.0)
+//             thickness 32             // optical glass thickness in logical px (0-256)
+//             refraction-scale 1.5     // direct bevel slope & refraction bend multiplier (0-5)
+//             bevel-clarity 0.90       // crisp refracted rim vs. frosted interior (0-1)
+//             dispersion 0.45          // Cauchy prism RGB dispersion, 5-tap spectrum when strong (0-3)
+//             edge-vibrancy 1.35       // WWDC25 meniscus color-spill saturation boost (0-3)
+//             frost 0.08               // translucent frost lift (0-2)
+//             rim-color "#ffffff"      // directional rim & specular highlight color
+//             rim-width 2.2            // outer rim highlight width in logical px (0-24)
+//             rim-strength 1.1         // directional rim highlight intensity (0-5)
+//             rim-iridescence 0.0      // thin-film Fresnel rainbow iridescence along rim (0-2)
+//             specular-strength 0.95   // Fresnel + dual-light specular reflection (0-5)
+//             caustic-strength 0.85    // luminous inner caustic concentration ring (0-5)
+//             light-angle 135          // key light azimuth in degrees (135 = top-left)
+//             inner-shadow 0.10        // tight underside shadow opposite key light (0-2)
+//             interior-warp 0.0        // radial whole-surface lens magnification (-5..5)
+//             adaptive-contrast true   // WWDC25-style dark/light adaptive luminosity
+//             cursor-glow 0.80         // dynamic point-light bevel reflection near pointer (0-5)
+//             cursor-glow-radius 180   // pointer light spread radius in logical px (20-600)
+//             focus-shimmer 0.85       // one-shot diagonal glass sheen sweep on focus gain (0-5)
+//             rim-over-window false    // render outer glass rim + shimmer above the window surface
 //         }
 //     }
 // }

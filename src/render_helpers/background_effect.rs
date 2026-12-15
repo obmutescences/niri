@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use niri_config::CornerRadius;
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::utils::{Logical, Point, Rectangle, Scale};
+use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 use smithay::wayland::compositor::{with_states, SurfaceData};
 use wayland_server::protocol::wl_surface::WlSurface;
 
@@ -12,7 +12,9 @@ use crate::render_helpers::blur::BlurOptions;
 use crate::render_helpers::damage::ExtraDamage;
 use crate::render_helpers::framebuffer_effect::{FramebufferEffect, FramebufferEffectElement};
 use crate::render_helpers::glass_tint::GlassTintOptions;
-use crate::render_helpers::liquid_glass::LiquidGlassOptions;
+use crate::render_helpers::liquid_glass::{
+    effective_cursor_pos, pointer_pos_in_local, LiquidGlassOptions, DEFAULT_CURSOR_GLOW_PAD_PX,
+};
 use crate::render_helpers::xray::{XrayElement, XrayPos};
 use crate::render_helpers::RenderCtx;
 use crate::utils::region::TransformedRegion;
@@ -73,10 +75,14 @@ pub struct RenderParams {
 }
 
 impl RenderParams {
-    fn fit_clip_radius(&mut self) {
+    fn fit_clip_radius(&mut self, expand_for_bleed: bool) {
         if let Some((geo, radius)) = &mut self.clip {
-            // HACK: increase radius to avoid slight bleed on rounded corners.
-            *radius = radius.expanded_by(1.);
+            if expand_for_bleed {
+                // HACK: increase radius to avoid slight bleed on rounded corners for plain blur.
+                // Skipped for Liquid Glass so the 1.5px directional rim aligns subpixel-exact
+                // with `geometry-corner-radius`.
+                *radius = radius.expanded_by(1.);
+            }
 
             *radius = radius.fit_to(geo.size.w as f32, geo.size.h as f32);
         }
@@ -106,29 +112,33 @@ impl BackgroundEffect {
 
     pub fn update_interactive_state(
         &mut self,
+        geo_size: Size<f64, Logical>,
         cursor_pos_px: Option<[f32; 2]>,
         focus_progress: f32,
     ) {
         let mut changed = false;
-        if self
+        if let Some(lg) = self
             .options
             .liquid_glass
-            .is_some_and(|lg| lg.cursor_glow > 0.0)
+            .filter(|lg| lg.cursor_glow > 0.0)
         {
-            let cursor_moved = match (self.last_cursor_pos, cursor_pos_px) {
+            // Proximity-cull pointer updates so cursor movement outside the glow radius never
+            // triggers full-window or non-XRay framebuffer damage.
+            let filtered_pos = effective_cursor_pos(cursor_pos_px, geo_size, lg.cursor_glow_pad_px());
+            let cursor_moved = match (self.last_cursor_pos, filtered_pos) {
                 (Some([ax, ay]), Some([bx, by])) => (ax - bx).hypot(ay - by) > 0.75,
                 (None, None) => false,
                 _ => true,
             };
             if cursor_moved {
-                self.last_cursor_pos = cursor_pos_px;
+                self.last_cursor_pos = filtered_pos;
                 changed = true;
             }
         }
         if self
             .options
             .liquid_glass
-            .is_some_and(|lg| lg.focus_shimmer > 0.0)
+            .is_some_and(|lg| lg.focus_shimmer > 0.0 && !lg.rim_over_window)
             && (self.last_focus_progress - focus_progress).abs() > 1e-4
         {
             self.last_focus_progress = focus_progress;
@@ -170,7 +180,10 @@ impl BackgroundEffect {
         };
 
         let tint = effect.tint.map(GlassTintOptions::from);
-        let liquid_glass = effect.liquid_glass.map(LiquidGlassOptions::from);
+        let liquid_glass = effect
+            .liquid_glass
+            .filter(|lg| lg.is_active())
+            .map(LiquidGlassOptions::from);
 
         let mut options = Options {
             blur,
@@ -231,7 +244,7 @@ impl BackgroundEffect {
         if let Some(clip) = &mut params.clip {
             clip.1 = self.corner_radius;
         }
-        params.fit_clip_radius();
+        params.fit_clip_radius(self.options.liquid_glass.is_none());
 
         let damage = self.damage.render(params.geometry);
 
@@ -364,7 +377,7 @@ fn effect_options_are_visible(
         || effect.noise.is_some_and(|x| x > 0.)
         || effect.saturation.is_some_and(|x| x != 1.)
         || effect.tint.is_some_and(|x| x.is_visible())
-        || effect.liquid_glass.is_some()
+        || effect.liquid_glass.is_some_and(|lg| lg.is_active())
 }
 
 /// Per-surface background effect stored in its data map.
@@ -442,13 +455,22 @@ pub fn render_for_tile(
 
         let xray_pos = xray_pos.offset(params.geometry.loc - geometry.loc);
 
-        // Compute pointer position in window-local logical pixels for interactive glass bevel glow.
-        let cursor_pos_px = ctx.xray.and_then(|x| x.pointer_pos).map(|ptr| {
-            let win_origin = xray_pos.pos_in_backdrop.upscale(xray_pos.zoom);
-            let local = (ptr - win_origin).downscale(xray_pos.zoom.max(1e-4));
-            [local.x as f32, local.y as f32]
-        });
-        background_effect.update_interactive_state(cursor_pos_px, focus_progress);
+        // Compute pointer position in clip_geo-local logical pixels for interactive glass bevel glow.
+        let clip_geo = params.clip.map_or(params.geometry, |(geo, _)| geo);
+        let clip_offset = clip_geo.loc - params.geometry.loc;
+        let win_origin = xray_pos.pos_in_backdrop.upscale(xray_pos.zoom);
+        let raw_cursor_pos = pointer_pos_in_local(
+            ctx.xray.and_then(|x| x.pointer_pos),
+            win_origin,
+            clip_offset,
+            xray_pos.zoom,
+        );
+        let cursor_pad = background_effect
+            .options
+            .liquid_glass
+            .map_or(DEFAULT_CURSOR_GLOW_PAD_PX, |lg| lg.cursor_glow_pad_px());
+        let cursor_pos_px = effective_cursor_pos(raw_cursor_pos, clip_geo.size, cursor_pad);
+        background_effect.update_interactive_state(clip_geo.size, cursor_pos_px, focus_progress);
         background_effect.render_interactive(
             ctx,
             ns,

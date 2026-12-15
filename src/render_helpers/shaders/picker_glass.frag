@@ -66,10 +66,12 @@ void main() {
     }
 
     // Scale-aware 1.25px directional glass rim border (transitions to accent on hover/focus).
+    // Strictly edge0 < edge1 (valid GLSL ES 1.00).
     float aa = 1.0 / max(niri_scale, 0.5);
     float rim_width = mix(1.25, 1.85, highlight) * aa;
-    float rim_mask = smoothstep(0.0, -aa * 0.9, dist)
-        * (1.0 - smoothstep(-rim_width, -(rim_width + aa * 1.1), dist));
+    float inner_dist = max(-dist, 0.0);
+    float rim_mask = smoothstep(0.0, aa * 0.9, inner_dist)
+        * (1.0 - smoothstep(rim_width, rim_width + aa * 1.1, inner_dist));
 
     vec2 p_norm = normalize((px - half_size) / max(half_size, vec2(1.0)) + vec2(0.0001));
     float dir_light = 0.55 + 0.45 * max(dot(p_norm, normalize(vec2(-0.55, -0.83))), 0.0);
