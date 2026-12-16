@@ -90,7 +90,7 @@ void main() {
     vec3 eff_rim_rgb = lg_rim_color.rgb;
 
     if (inner_outer <= max_rim_depth && max_rim_depth > 0.001) {
-        float band = clamp(max(lg_bevel_px, 8.0), 1.0, min(half_size.x, half_size.y) * 0.90);
+        float band = clamp(max(lg_bevel_px, 8.0), 1.0, max(min(half_size.x, half_size.y) * 0.90, 1.0));
         vec2 grad = sd_smooth_bevel_grad(pos_px, half_size, corner_radius, band);
 
         if (lg_rim_iridescence > 0.001) {

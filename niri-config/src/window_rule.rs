@@ -139,6 +139,67 @@ impl MergeWith<PopupsRule> for ResolvedPopupsRules {
     }
 }
 
+/// Configuration for input method (IME) popup surfaces (e.g. fcitx5 candidate windows).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct InputMethodPopup {
+    /// Whether custom IME popup rules (opacity, corner radius, background effect) are enabled.
+    pub on: bool,
+
+    /// Opacity to draw IME popups with (independent of the parent window/layer opacity).
+    pub opacity: Option<f32>,
+
+    /// Corner radius to assume IME popups have for background effects and Liquid Glass.
+    pub geometry_corner_radius: Option<CornerRadius>,
+
+    /// Background effect configuration for IME popups.
+    pub background_effect: BackgroundEffect,
+}
+
+impl InputMethodPopup {
+    pub fn resolved_rules(&self) -> ResolvedPopupsRules {
+        if self.on {
+            ResolvedPopupsRules {
+                opacity: self.opacity,
+                geometry_corner_radius: self.geometry_corner_radius,
+                background_effect: self.background_effect,
+            }
+        } else {
+            ResolvedPopupsRules::default()
+        }
+    }
+}
+
+/// Partial configuration block for `input-method-popup {}`.
+#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+pub struct InputMethodPopupPart {
+    #[knuffel(child)]
+    pub on: bool,
+    #[knuffel(child)]
+    pub off: bool,
+    #[knuffel(child, unwrap(argument))]
+    pub opacity: Option<f32>,
+    #[knuffel(child)]
+    pub geometry_corner_radius: Option<CornerRadius>,
+    #[knuffel(child, default)]
+    pub background_effect: BackgroundEffectRule,
+}
+
+impl MergeWith<InputMethodPopupPart> for InputMethodPopup {
+    fn merge_with(&mut self, part: &InputMethodPopupPart) {
+        self.on |= part.on;
+        if part.off {
+            self.on = false;
+        }
+        if let Some(x) = part.opacity {
+            self.opacity = Some(x);
+        }
+        if let Some(x) = part.geometry_corner_radius {
+            self.geometry_corner_radius = Some(x);
+        }
+        self.background_effect.merge_with(&part.background_effect);
+    }
+}
+
 #[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
 pub struct Match {
     #[knuffel(property, str)]

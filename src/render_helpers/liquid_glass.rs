@@ -1,11 +1,14 @@
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Mutex;
 
 use glam::Mat3;
 use niri_config::CornerRadius;
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::Uniform;
 use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::wayland::compositor::{with_states, SurfaceData};
+use wayland_server::protocol::wl_surface::WlSurface;
 
 use super::renderer::NiriRenderer;
 use super::shader_element::ShaderRenderElement;
@@ -349,6 +352,42 @@ impl GlassRimOverlay {
 
         Some(self.inner.clone().with_location(area.loc))
     }
+}
+
+/// Per-surface top-coat Liquid Glass rim overlay stored in its `SurfaceData` map (used by popups).
+struct SurfaceGlassRim(Mutex<GlassRimOverlay>);
+
+impl SurfaceGlassRim {
+    fn get(states: &SurfaceData) -> &Self {
+        states
+            .data_map
+            .get_or_insert(|| SurfaceGlassRim(Mutex::new(GlassRimOverlay::new())))
+    }
+}
+
+/// Renders an optional top-coat Liquid Glass rim overlay (`rim-over-window`) for a surface whose
+/// overlay state lives in its `SurfaceData` map (such as XDG or IME popups).
+#[allow(clippy::too_many_arguments)]
+pub fn render_surface_glass_rim(
+    surface: &WlSurface,
+    area: Rectangle<f64, Logical>,
+    corner_radius: CornerRadius,
+    scale: f32,
+    alpha: f32,
+    options: LiquidGlassOptions,
+    cursor_pos_px: Option<[f32; 2]>,
+) -> Option<ShaderRenderElement> {
+    with_states(surface, |states| {
+        SurfaceGlassRim::get(states).0.lock().unwrap().render(
+            area,
+            corner_radius,
+            scale,
+            alpha,
+            options,
+            cursor_pos_px,
+            0.0,
+        )
+    })
 }
 
 /// Computes pointer position in `clip_geo`-local logical pixels from output pointer position.

@@ -627,6 +627,29 @@ window-picker {
 //     }
 // }
 
+// Optional styling & Liquid Glass for input method (IME) floating candidate popups
+// (e.g. fcitx5 over Wayland text-input-v3). Disabled by default; write `on` to enable
+// and `off` to disable.
+// input-method-popup {
+//     on
+//     opacity 0.8              // independent of parent window opacity (keep 1.0 if your IME theme is already translucent)
+//     geometry-corner-radius 12
+//     background-effect {
+//         xray false           // false = refract live content underneath; true = refract wallpaper
+//         blur true
+//         saturation 1.6
+//         liquid-glass {
+//             bevel-profile "lip"
+//             bevel-px 14
+//             ior 1.55
+//             thickness 24
+//             refraction-scale 1.6
+//             dispersion 0.4
+//             rim-over-window false
+//         }
+//     }
+// }
+
 // Work around WezTerm's initial configure bug
 // by setting an empty default-column-width.
 window-rule {

@@ -15,7 +15,7 @@ use crate::layout::shadow::Shadow;
 use crate::niri_render_elements;
 use crate::render_helpers::background_effect::BackgroundEffectElement;
 use crate::render_helpers::liquid_glass::{
-    pointer_pos_in_local, GlassRimOverlay, LiquidGlassOptions,
+    pointer_pos_in_local, render_surface_glass_rim, GlassRimOverlay, LiquidGlassOptions,
 };
 use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::shader_element::ShaderRenderElement;
@@ -53,6 +53,9 @@ pub struct MappedLayer {
 
     /// The blur config, passed for background effect rendering.
     blur_config: niri_config::Blur,
+
+    /// Configuration for input method (IME) popups attached to this layer surface.
+    input_method_popup_config: niri_config::InputMethodPopup,
 
     /// The view size for the layer surface's output.
     view_size: Size<f64, Logical>,
@@ -100,6 +103,7 @@ impl MappedLayer {
             shadow: Shadow::new(shadow_config),
             glass_rim: RefCell::new(GlassRimOverlay::new()),
             blur_config: config.blur,
+            input_method_popup_config: config.input_method_popup,
             clock,
         }
     }
@@ -112,6 +116,7 @@ impl MappedLayer {
         self.shadow.update_config(shadow_config);
 
         self.blur_config = config.blur;
+        self.input_method_popup_config = config.input_method_popup;
     }
 
     pub fn update_shaders(&mut self) {
@@ -325,18 +330,54 @@ impl MappedLayer {
         for (popup, offset) in PopupManager::popups_for_surface(surface) {
             let popup_rules = match popup {
                 PopupKind::Xdg(_) => self.rules.popups,
-                // IME popups aren't affected by rules for regular popups.
-                PopupKind::InputMethod(_) => niri_config::ResolvedPopupsRules::default(),
+                // IME popups use their dedicated global `input-method-popup {}` config.
+                PopupKind::InputMethod(_) => self.input_method_popup_config.resolved_rules(),
             };
             let alpha = match popup {
                 PopupKind::Xdg(_) => alpha * popup_rules.opacity.unwrap_or(1.).clamp(0., 1.),
                 // IME popups aren't affected by the layer opacity.
-                PopupKind::InputMethod(_) => 1.,
+                PopupKind::InputMethod(_) => popup_rules.opacity.unwrap_or(1.).clamp(0., 1.),
             };
 
             let surface = popup.wl_surface();
             let popup_geo = popup.geometry();
             let surface_loc = location + (offset - popup_geo.loc).to_f64();
+
+            let effect_geo = background_effect::popup_effect_geometry(&popup, location, offset);
+            let popup_radius = popup_rules.geometry_corner_radius.unwrap_or_default();
+            let mut effect = popup_rules.background_effect;
+            // Default xray to false for pop-ups since they're always on top of something.
+            if effect.xray.is_none() {
+                effect.xray = Some(false);
+            }
+            let popup_xray_pos = xray_pos.offset(effect_geo.xray_offset);
+
+            // Optional top-coat Liquid Glass rim overlay rendered above the popup surface.
+            if GlassRimOverlay::has_shader(ctx.renderer) {
+                if let Some(lg) = effect
+                    .liquid_glass
+                    .filter(|lg| lg.is_active() && lg.rim_over_window)
+                {
+                    let win_origin = popup_xray_pos.pos_in_backdrop.upscale(popup_xray_pos.zoom);
+                    let cursor_pos_px = pointer_pos_in_local(
+                        ctx.xray.and_then(|x| x.pointer_pos),
+                        win_origin,
+                        Point::new(0., 0.),
+                        popup_xray_pos.zoom,
+                    );
+                    if let Some(elem) = render_surface_glass_rim(
+                        surface,
+                        effect_geo.geometry,
+                        popup_radius,
+                        self.scale as f32,
+                        1.0,
+                        LiquidGlassOptions::from(lg),
+                        cursor_pos_px,
+                    ) {
+                        push(elem.into());
+                    }
+                }
+            }
 
             push_elements_from_surface_tree(
                 ctx.renderer,
@@ -348,30 +389,22 @@ impl MappedLayer {
                 &mut |elem| push(elem.into()),
             );
 
-            let geometry = Rectangle::new(location + offset.to_f64(), popup_geo.size.to_f64());
-            let surface_off = popup_geo.loc.upscale(-1).to_f64();
             let surface_anim_scale = Scale::from(1.);
-            let mut effect = popup_rules.background_effect;
-            // Default xray to false for pop-ups since they're always on top of something.
-            if effect.xray.is_none() {
-                effect.xray = Some(false);
-            }
-            let xray_pos = xray_pos.offset(offset.to_f64());
             background_effect::render_for_tile(
                 ctx.as_gles(),
                 ns,
-                geometry,
+                effect_geo.geometry,
                 self.scale,
                 false,
                 surface,
-                surface_off,
+                effect_geo.surface_off,
                 surface_anim_scale,
                 self.blur_config,
-                popup_rules.geometry_corner_radius.unwrap_or_default(),
+                popup_radius,
                 effect,
                 false,
                 false,
-                xray_pos,
+                popup_xray_pos,
                 0.,
                 &mut |elem| push(elem.into()),
             );

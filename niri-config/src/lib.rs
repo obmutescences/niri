@@ -71,7 +71,8 @@ pub use crate::window_picker_card::{
     WindowPickerMotion, WindowPickerMotionStyle, WindowPickerScope,
 };
 pub use crate::window_rule::{
-    FloatingPosition, OnXdgActivate, PopupsRule, RelativeTo, ResolvedPopupsRules, WindowRule,
+    FloatingPosition, InputMethodPopup, InputMethodPopupPart, OnXdgActivate, PopupsRule,
+    RelativeTo, ResolvedPopupsRules, WindowRule,
 };
 pub use crate::workspace::{Workspace, WorkspaceLayoutPart};
 
@@ -92,6 +93,7 @@ pub struct Config {
     pub config_notification: ConfigNotification,
     pub animations: Animations,
     pub blur: Blur,
+    pub input_method_popup: InputMethodPopup,
     pub gestures: Gestures,
     pub overview: Overview,
     pub environment: Environment,
@@ -215,6 +217,7 @@ where
                 "config-notification" => m_merge!(config_notification),
                 "animations" => m_merge!(animations),
                 "blur" => m_merge!(blur),
+                "input-method-popup" => m_merge!(input_method_popup),
                 "gestures" => m_merge!(gestures),
                 "overview" => m_merge!(overview),
                 "window-picker" => m_merge!(window_picker),
@@ -2278,6 +2281,21 @@ mod tests {
                 noise: 0.02,
                 saturation: 1.5,
             },
+            input_method_popup: InputMethodPopup {
+                on: false,
+                opacity: None,
+                geometry_corner_radius: None,
+                background_effect: BackgroundEffect {
+                    xray: None,
+                    blur: None,
+                    blur_passes: None,
+                    blur_offset: None,
+                    noise: None,
+                    saturation: None,
+                    tint: None,
+                    liquid_glass: None,
+                },
+            },
             gestures: Gestures {
                 dnd_edge_view_scroll: DndEdgeViewScroll {
                     trigger_width: 10.0,
@@ -3374,5 +3392,65 @@ mod tests {
         +        has_explicit_close_ms: true,
         "#,
         );
+    }
+
+    #[test]
+    fn parse_input_method_popup_and_toggle() {
+        // Disabled by default so existing configs keep upstream behavior.
+        let empty = Config::parse_mem("").unwrap();
+        assert!(!empty.input_method_popup.on);
+        assert_eq!(
+            empty.input_method_popup.resolved_rules(),
+            ResolvedPopupsRules::default()
+        );
+
+        let enabled = Config::parse_mem(
+            r#"
+            input-method-popup {
+                on
+                opacity 0.75
+                geometry-corner-radius 12
+                background-effect {
+                    xray false
+                    blur true
+                    saturation 1.8
+                    liquid-glass {
+                        bevel-profile "lip"
+                        bevel-px 14
+                        ior 1.55
+                        thickness 24
+                        refraction-scale 1.6
+                        dispersion 0.4
+                        rim-over-window true
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+
+        let ime = enabled.input_method_popup;
+        assert!(ime.on);
+        assert_eq!(ime.opacity, Some(0.75));
+        assert_eq!(ime.geometry_corner_radius, Some(CornerRadius::from(12.0)));
+        assert_eq!(ime.background_effect.xray, Some(false));
+        assert_eq!(ime.background_effect.blur, Some(true));
+        let lg = ime.background_effect.liquid_glass.unwrap();
+        assert!(lg.is_active());
+        assert_eq!(lg.bevel_profile, LiquidGlassProfile::Lip);
+        assert!(lg.rim_over_window);
+
+        let resolved = ime.resolved_rules();
+        assert_eq!(resolved.opacity, Some(0.75));
+        assert!(resolved.background_effect.liquid_glass.unwrap().is_active());
+
+        // Switching `off` via a merged override suppresses resolved rules while keeping settings.
+        let mut toggled_off = ime;
+        toggled_off.merge_with(&InputMethodPopupPart {
+            off: true,
+            ..Default::default()
+        });
+        assert!(!toggled_off.on);
+        assert_eq!(toggled_off.resolved_rules(), ResolvedPopupsRules::default());
     }
 }

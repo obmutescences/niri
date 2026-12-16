@@ -287,7 +287,8 @@ impl<W: LayoutElement> Tile<W> {
         let shadow_config = self.options.layout.shadow.merged_with(&rules.shadow);
         self.shadow.update_config(shadow_config);
 
-        self.window.update_config(self.options.blur);
+        self.window
+            .update_config(self.options.blur, self.options.input_method_popup);
     }
 
     pub fn update_shaders(&mut self) {
@@ -1384,7 +1385,8 @@ impl<W: LayoutElement> Tile<W> {
                     // Otherwise, render the solid color as is.
                     LayoutElementRenderElement::SolidColor(elem).into()
                 }
-                elem @ LayoutElementRenderElement::BackgroundEffect(_) => {
+                elem @ (LayoutElementRenderElement::GlassRim(_)
+                | LayoutElementRenderElement::BackgroundEffect(_)) => {
                     // This is only used on popups for now. If subsurface blur is implemented, this
                     // will need to be handled somehow.
                     error!("background effect clipping is unimplemented");

@@ -353,7 +353,7 @@ void main() {
     if (lg_enabled > 0.5) {
         vec2 pos_px = (uv_geo - 0.5) * size;
         band_width = lg_bevel_px > 0.001
-            ? clamp(lg_bevel_px, 1.0, min_half * 0.90)
+            ? clamp(lg_bevel_px, 1.0, max(min_half * 0.90, 1.0))
             : 0.0;
 
         dist_outer = sd_rounded_box(pos_px, half_size, corner_radius);
@@ -392,10 +392,12 @@ void main() {
 
                 // Generous piecewise-C1 soft ceiling: linear up to 65% of max_disp, smooth rolloff
                 // above so bold settings visibly bend light without hard clamping artifacts.
+                // Guard minVal <= maxVal for short popups (e.g. ~40px tall IME candidate bars).
+                float max_disp_hi = max(min_half * 0.85, 1.0);
                 float max_disp = clamp(
                     max(band_width * 2.4, lg_thickness * 1.35),
-                    24.0,
-                    min_half * 0.85
+                    min(24.0, max_disp_hi),
+                    max_disp_hi
                 );
                 float d_len = length(delta_px);
                 float knee = max_disp * 0.65;

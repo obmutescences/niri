@@ -2,6 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use niri_config::CornerRadius;
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::desktop::utils::bbox_from_surface_tree;
+use smithay::desktop::PopupKind;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 use smithay::wayland::compositor::{with_states, SurfaceData};
 use wayland_server::protocol::wl_surface::WlSurface;
@@ -397,6 +399,50 @@ pub fn damage_surface(states: &SurfaceData) {
     }
 }
 
+/// Visual geometry of a popup for background effects and top-coat Liquid Glass rims.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PopupEffectGeometry {
+    /// Visual bounding rectangle in output logical coordinates.
+    pub geometry: Rectangle<f64, Logical>,
+    /// Offset from `geometry.loc` back to the popup's surface origin `(0, 0)`.
+    pub surface_off: Point<f64, Logical>,
+    /// Offset from the parent's visual origin (`location`) to `geometry.loc`, for `XrayPos`.
+    pub xray_offset: Point<f64, Logical>,
+}
+
+/// Computes the visual effect geometry for an XDG or IME popup.
+///
+/// - For `PopupKind::Xdg` with an explicit `xdg_surface.set_window_geometry`, uses it directly.
+/// - For `PopupKind::InputMethod` (whose `popup.geometry()` returns the parent window geometry,
+///   not the IME popup's own size) and for `PopupKind::Xdg` clients that omit `set_window_geometry`
+///   initially (yielding a 0x0 rect, e.g. Qt/WeChat's `FcitxCandidateWindow`), falls back to the
+///   popup surface tree's bounding box.
+pub fn popup_effect_geometry(
+    popup: &PopupKind,
+    location: Point<f64, Logical>,
+    offset: Point<i32, Logical>,
+) -> PopupEffectGeometry {
+    let surface = popup.wl_surface();
+    let popup_geo = popup.geometry();
+
+    match popup {
+        PopupKind::Xdg(_) if popup_geo.size.w > 0 && popup_geo.size.h > 0 => PopupEffectGeometry {
+            geometry: Rectangle::new(location + offset.to_f64(), popup_geo.size.to_f64()),
+            surface_off: popup_geo.loc.upscale(-1).to_f64(),
+            xray_offset: offset.to_f64(),
+        },
+        PopupKind::Xdg(_) | PopupKind::InputMethod(_) => {
+            let bbox = bbox_from_surface_tree(surface, (0, 0));
+            let geo_offset = (offset - popup_geo.loc + bbox.loc).to_f64();
+            PopupEffectGeometry {
+                geometry: Rectangle::new(location + geo_offset, bbox.size.to_f64()),
+                surface_off: bbox.loc.upscale(-1).to_f64(),
+                xray_offset: geo_offset,
+            }
+        }
+    }
+}
+
 pub fn render_for_tile(
     ctx: RenderCtx<GlesRenderer>,
     ns: Option<usize>,
@@ -415,12 +461,26 @@ pub fn render_for_tile(
     focus_progress: f32,
     push: &mut dyn FnMut(BackgroundEffectElement),
 ) {
+    if geometry.size.w <= 0.0 || geometry.size.h <= 0.0 {
+        return;
+    }
+
     with_states(surface, |states| {
         let background_effect = SurfaceBackgroundEffect::get(states);
         let mut background_effect = background_effect.0.lock().unwrap();
 
-        let blur_region = get_cached_blur_region(states);
-        let has_blur_region = blur_region.as_ref().is_some_and(|r| !r.is_empty());
+        let raw_blur_region = get_cached_blur_region(states);
+        let has_blur_region = raw_blur_region.as_ref().is_some_and(|r| !r.is_empty());
+        let has_liquid_glass = effect.liquid_glass.is_some_and(|lg| lg.is_active());
+        // Liquid Glass renders its own smooth SDF bevel & rim from `geometry` + `radius`.
+        // Client-submitted `ext-background-effect` blur masks (e.g. fcitx5's scanline `mask.png`)
+        // would bypass `corner_radius` clipping and slice off rounded glass corners, or suppress
+        // Liquid Glass entirely when an empty blur region is committed.
+        let blur_region = if has_liquid_glass {
+            None
+        } else {
+            raw_blur_region
+        };
 
         if force_xray
             && effect.xray == Some(false)

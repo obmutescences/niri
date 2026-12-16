@@ -46,6 +46,8 @@ Windows can also blur their pop-up menus using `ext-background-effect`.
 On the niri side, you can do it with a `popups` block inside [`window-rule`](./Configuration:-Window-Rules.md#popups) and [`layer-rule`](./Configuration:-Layer-Rules.md#popups).
 See those wiki pages for examples and limitations.
 
+For input method (IME) candidate popups (e.g. Fcitx5 via Wayland `zwp_input_method_v2`), use the top-level `input-method-popup {}` section with `on` / `off`, optional `opacity`, `geometry-corner-radius`, and `background-effect {}` (including `liquid-glass`).
+
 Global blur settings are configured in the [`blur {}` config section](./Configuration:-Miscellaneous.md#blur) and apply to all background blur.
 
 ### Tint and Liquid Glass

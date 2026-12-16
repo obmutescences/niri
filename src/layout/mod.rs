@@ -62,6 +62,7 @@ use crate::niri_render_elements;
 use crate::render_helpers::background_effect::BackgroundEffectElement;
 use crate::render_helpers::offscreen::OffscreenData;
 use crate::render_helpers::renderer::NiriRenderer;
+use crate::render_helpers::shader_element::ShaderRenderElement;
 use crate::render_helpers::snapshot::RenderSnapshot;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::texture::TextureBuffer;
@@ -116,6 +117,7 @@ niri_render_elements! {
     LayoutElementRenderElement<R> => {
         Wayland = WaylandSurfaceRenderElement<R>,
         SolidColor = SolidColorRenderElement,
+        GlassRim = ShaderRenderElement,
         BackgroundEffect = BackgroundEffectElement,
     }
 }
@@ -138,8 +140,12 @@ pub trait LayoutElement {
     fn id(&self) -> &Self::Id;
 
     /// Updates the config for the element.
-    fn update_config(&mut self, blur_config: niri_config::Blur) {
-        let _ = blur_config;
+    fn update_config(
+        &mut self,
+        blur_config: niri_config::Blur,
+        input_method_popup_config: niri_config::InputMethodPopup,
+    ) {
+        let _ = (blur_config, input_method_popup_config);
     }
 
     /// Visual size of the element.
@@ -404,6 +410,7 @@ pub struct Options {
     pub gestures: niri_config::Gestures,
     pub overview: niri_config::Overview,
     pub blur: niri_config::Blur,
+    pub input_method_popup: niri_config::InputMethodPopup,
     pub sounds: niri_config::Sounds,
     // Debug flags.
     pub disable_resize_throttling: bool,
@@ -674,6 +681,7 @@ impl Options {
             gestures: config.gestures,
             overview: config.overview,
             blur: config.blur,
+            input_method_popup: config.input_method_popup,
             sounds: config.sounds.clone(),
             disable_resize_throttling: config.debug.disable_resize_throttling,
             disable_transactions: config.debug.disable_transactions,
