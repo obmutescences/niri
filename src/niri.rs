@@ -74,7 +74,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
 use smithay::utils::{
     Buffer as BufferCoords, ClockSource, IsAlive as _, Logical, Monotonic, Physical, Point,
-    Rectangle, Scale, Size, Transform, SERIAL_COUNTER,
+    Rectangle, Scale, Serial, Size, Transform, SERIAL_COUNTER,
 };
 use smithay::wayland::background_effect::BackgroundEffectState;
 use smithay::wayland::compositor::{
@@ -97,6 +97,7 @@ use smithay::wayland::keyboard_shortcuts_inhibit::{
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraintsState};
 use smithay::wayland::pointer_gestures::PointerGesturesState;
+use smithay::wayland::pointer_warp::PointerWarpManager;
 use smithay::wayland::presentation::PresentationState;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
 use smithay::wayland::security_context::SecurityContextState;
@@ -149,9 +150,9 @@ use crate::input::pick_color_grab::PickColorGrab;
 use crate::input::scroll_swipe_gesture::ScrollSwipeGesture;
 use crate::input::scroll_tracker::ScrollTracker;
 use crate::input::{
-    apply_libinput_settings, mods_with_finger_scroll_binds, mods_with_horizontal_wheel_binds,
-    mods_with_mouse_binds, mods_with_tablet_stylus_binds, mods_with_vertical_wheel_binds,
-    TabletData,
+    apply_libinput_settings, has_bind_shadowing_xx_hotkey, mods_with_finger_scroll_binds,
+    mods_with_horizontal_wheel_binds, mods_with_mouse_binds, mods_with_tablet_stylus_binds,
+    mods_with_vertical_wheel_binds, TabletData,
 };
 use crate::ipc::server::IpcServer;
 use crate::layer::mapped::LayerSurfaceRenderElement;
@@ -169,6 +170,7 @@ use crate::protocols::gamma_control::GammaControlManagerState;
 use crate::protocols::mutter_x11_interop::MutterX11InteropManagerState;
 use crate::protocols::output_management::OutputManagementManagerState;
 use crate::protocols::screencopy::{Screencopy, ScreencopyManagerState};
+use crate::protocols::xx_hotkey::XxHotkeyManagerState;
 use crate::render_helpers::blur::BlurOptions;
 use crate::render_helpers::debug::push_opaque_regions;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
@@ -304,6 +306,9 @@ pub struct Niri {
     // When false, we're idling with monitors powered off.
     pub monitors_active: bool,
 
+    // Whether to clean up the renderer cache at the end of this event loop iteration.
+    pub cleanup_renderer_cache: bool,
+
     /// Whether the laptop lid is closed.
     ///
     /// Libinput guarantees that the lid switch starts in open state, and if it was closed during
@@ -358,6 +363,7 @@ pub struct Niri {
     pub pointer_gestures_state: PointerGesturesState,
     pub relative_pointer_state: RelativePointerManagerState,
     pub pointer_constraints_state: PointerConstraintsState,
+    pub pointer_warp_manager: PointerWarpManager,
     pub idle_notifier_state: IdleNotifierState<State>,
     pub idle_inhibit_manager_state: IdleInhibitManagerState,
     pub data_device_state: DataDeviceState,
@@ -371,6 +377,7 @@ pub struct Niri {
     pub gamma_control_manager_state: GammaControlManagerState,
     pub activation_state: XdgActivationState,
     pub mutter_x11_interop_state: MutterX11InteropManagerState,
+    pub xx_hotkey_state: XxHotkeyManagerState,
 
     // This will not work as is outside of tests, so it is gated with #[cfg(test)] for now. In
     // particular, shaders will need to learn about the single pixel buffer. Also, it must be
@@ -881,6 +888,12 @@ impl State {
 
         #[cfg(feature = "dbus")]
         self.niri.update_locked_hint();
+
+        // Clean up the renderer cache after everything else.
+        if self.niri.cleanup_renderer_cache {
+            self.niri.cleanup_renderer_cache = false;
+            self.backend.cleanup_texture_cache();
+        }
 
         // Clear the time so it's fetched afresh next iteration.
         self.niri.clock.clear();
@@ -1931,6 +1944,18 @@ impl State {
                 .on_hotkey_config_updated(new_mod_key);
         }
 
+        #[cfg(feature = "dbus")]
+        let global_shortcuts = &self.niri.global_shortcuts_portal_binds;
+        self.niri.xx_hotkey_state.revoke_bound_by_compositor(|key| {
+            has_bind_shadowing_xx_hotkey(
+                &config,
+                #[cfg(feature = "dbus")]
+                global_shortcuts,
+                new_mod_key,
+                key,
+            )
+        });
+
         if config.window_rules != old_config.window_rules {
             window_rules_changed = true;
         }
@@ -2340,7 +2365,12 @@ impl State {
         self.niri.output_management_state.notify_changes(new_config);
     }
 
-    pub fn open_screenshot_ui(&mut self, show_pointer: bool, path: Option<String>) {
+    pub fn open_screenshot_ui(
+        &mut self,
+        show_pointer: bool,
+        send_notification: bool,
+        path: Option<String>,
+    ) {
         if self.niri.is_locked() || self.niri.screenshot_ui.is_open() {
             return;
         }
@@ -2370,9 +2400,14 @@ impl State {
         self.cancel_pointing_grabs();
 
         self.backend.with_primary_renderer(|renderer| {
-            self.niri
-                .screenshot_ui
-                .open(renderer, screenshots, default_output, show_pointer, path)
+            self.niri.screenshot_ui.open(
+                renderer,
+                screenshots,
+                default_output,
+                show_pointer,
+                send_notification,
+                path,
+            )
         });
 
         self.niri
@@ -2415,15 +2450,27 @@ impl State {
     }
 
     pub fn confirm_screenshot(&mut self, write_to_disk: bool) {
-        let ScreenshotUi::Open { path, .. } = &mut self.niri.screenshot_ui else {
+        let ScreenshotUi::Open {
+            send_notification,
+            path,
+            ..
+        } = &mut self.niri.screenshot_ui
+        else {
             return;
         };
+        let send_notification = *send_notification;
         let path = path.take();
 
         self.backend.with_primary_renderer(|renderer| {
             match self.niri.screenshot_ui.capture(renderer) {
                 Ok((size, pixels)) => {
-                    if let Err(err) = self.niri.save_screenshot(size, pixels, write_to_disk, path) {
+                    if let Err(err) = self.niri.save_screenshot(
+                        size,
+                        pixels,
+                        write_to_disk,
+                        send_notification,
+                        path,
+                    ) {
                         warn!("error saving screenshot: {err:?}");
                     }
                 }
@@ -2562,6 +2609,15 @@ impl State {
                 if let Err(err) = tx.send_blocking(results) {
                     warn!("error sending grab accelerators result to gnome shell: {err:?}");
                 }
+
+                // GlobalShortcuts binds take priority over xx-hotkey, so we need to inform it about
+                // potential conflicts.
+                let config = self.niri.config.borrow();
+                let global_shortcuts = &self.niri.global_shortcuts_portal_binds;
+                let mod_key = self.backend.mod_key(&config);
+                self.niri.xx_hotkey_state.revoke_bound_by_compositor(|key| {
+                    has_bind_shadowing_xx_hotkey(&config, global_shortcuts, mod_key, key)
+                });
             }
             ShellToNiri::UngrabAccelerators {
                 actions,
@@ -2767,6 +2823,7 @@ impl Niri {
         let pointer_gestures_state = PointerGesturesState::new::<State>(&display_handle);
         let relative_pointer_state = RelativePointerManagerState::new::<State>(&display_handle);
         let pointer_constraints_state = PointerConstraintsState::new::<State>(&display_handle);
+        let pointer_warp_manager = PointerWarpManager::new::<State>(&display_handle);
         let idle_notifier_state = IdleNotifierState::new(&display_handle, event_loop.clone());
         let idle_inhibit_manager_state = IdleInhibitManagerState::new::<State>(&display_handle);
         let data_device_state = DataDeviceState::new::<State>(&display_handle);
@@ -2843,6 +2900,11 @@ impl Niri {
 
         let mutter_x11_interop_state =
             MutterX11InteropManagerState::new::<State, _>(&display_handle, move |_| true);
+
+        // We don't have any user consent dialog for xx-hotkey-v1 for now, so don't let sandboxed
+        // clients access it. Otherwise they can overwrite a lot of commonly used keys like Ctrl+X.
+        let xx_hotkey_state =
+            XxHotkeyManagerState::new::<State, _>(&display_handle, client_is_unrestricted);
 
         #[cfg(test)]
         let single_pixel_buffer_state = SinglePixelBufferState::new::<State>(&display_handle);
@@ -2937,11 +2999,13 @@ impl Niri {
                     // Reap superseded frame callbacks even when monitors are off or surfaces are
                     // unmapped so misbehaving clients cannot accumulate unbounded wl_callbacks.
                     state.niri.reap_superseded_frame_callbacks();
-                    // Cache maintenance must not depend on frame production:
-                    // there may be no active outputs, but clients can still
-                    // import and destroy buffers. Only dead entries are freed;
-                    // live surface textures and frame callback policy stay intact.
-                    state.backend.cleanup_texture_cache();
+
+                    // Let's also clean up the texture cache here so DMA-BUFs don't build up
+                    // when some client keeps making new ones. Normally the cleanup runs during
+                    // rendering, but if there's no rendering for a while (for example, the monitors
+                    // are powered off), then buffers start building up.
+                    state.niri.cleanup_renderer_cache = true;
+
                     // Keep this timer running at least once a second.
                     let secs = 1. / f64::max(throttle_fps, 1.);
                     TimeoutAction::ToDuration(Duration::from_secs_f64(secs))
@@ -2961,6 +3025,25 @@ impl Niri {
                     });
                 })
                 .unwrap();
+
+            // Also create a restricted Wayland socket for easy binding into sandboxes and such.
+            let mut restricted_name = socket_name.to_str().unwrap().to_owned();
+            restricted_name.push_str("-restricted");
+            match ListeningSocketSource::with_name(&restricted_name) {
+                Ok(restricted) => {
+                    event_loop
+                        .insert_source(restricted, move |client, _, state| {
+                            state.niri.insert_client(NewClient {
+                                client,
+                                restricted: true,
+                                credentials_unknown: false,
+                            });
+                        })
+                        .unwrap();
+                }
+                Err(err) => warn!("error creating a restricted socket: {err:?}"),
+            }
+
             socket_name
         });
 
@@ -3028,6 +3111,7 @@ impl Niri {
             blocker_cleared_tx,
             blocker_cleared_rx,
             monitors_active: true,
+            cleanup_renderer_cache: false,
             is_lid_closed: false,
             ignore_power_key_until: None,
             touchpad_disabled_by_toggle: false,
@@ -3068,6 +3152,7 @@ impl Niri {
             pointer_gestures_state,
             relative_pointer_state,
             pointer_constraints_state,
+            pointer_warp_manager,
             idle_notifier_state,
             idle_inhibit_manager_state,
             data_device_state,
@@ -3089,6 +3174,7 @@ impl Niri {
             gamma_control_manager_state,
             activation_state,
             mutter_x11_interop_state,
+            xx_hotkey_state,
             #[cfg(test)]
             single_pixel_buffer_state,
 
@@ -3191,6 +3277,7 @@ impl Niri {
             primary_selection_disabled: config.clipboard.disable_primary,
             restricted,
             credentials_unknown,
+            xx_hotkey_serial: Default::default(),
         });
 
         if let Err(err) = self.display_handle.insert_client(client, data) {
@@ -7287,6 +7374,7 @@ impl Niri {
         output: &Output,
         write_to_disk: bool,
         include_pointer: bool,
+        send_notification: bool,
         path: Option<String>,
     ) -> anyhow::Result<()> {
         let _span = tracy_client::span!("Niri::screenshot");
@@ -7314,7 +7402,7 @@ impl Niri {
             elements,
         )?;
 
-        self.save_screenshot(size, pixels, write_to_disk, path)
+        self.save_screenshot(size, pixels, write_to_disk, send_notification, path)
             .context("error saving screenshot")
     }
 
@@ -7325,6 +7413,7 @@ impl Niri {
         mapped: &Mapped,
         write_to_disk: bool,
         show_pointer: bool,
+        send_notification: bool,
         path: Option<String>,
     ) -> anyhow::Result<()> {
         let target = RenderTarget::ScreenCapture;
@@ -7388,7 +7477,7 @@ impl Niri {
             elements,
         )?;
 
-        self.save_screenshot(geo.size, pixels, write_to_disk, path)
+        self.save_screenshot(geo.size, pixels, write_to_disk, send_notification, path)
             .context("error saving screenshot")
     }
 
@@ -7397,6 +7486,7 @@ impl Niri {
         size: Size<i32, Physical>,
         pixels: Vec<u8>,
         write_to_disk: bool,
+        send_notification: bool,
         path_arg: Option<String>,
     ) -> anyhow::Result<()> {
         let path = write_to_disk
@@ -7483,9 +7573,12 @@ impl Niri {
                 debug!("not saving screenshot to disk");
             }
 
-            #[cfg(feature = "dbus")]
-            if let Err(err) = crate::utils::show_screenshot_notification(image_path.as_deref()) {
-                warn!("error showing screenshot notification: {err:?}");
+            if send_notification {
+                #[cfg(feature = "dbus")]
+                if let Err(err) = crate::utils::show_screenshot_notification(image_path.as_deref())
+                {
+                    warn!("error showing screenshot notification: {err:?}");
+                }
             }
 
             // Send screenshot completion event.
@@ -7969,6 +8062,65 @@ impl Niri {
         }
     }
 
+    pub fn focus_panel(&mut self, forward: bool) {
+        let Some(output) = self.layout.active_output().cloned() else {
+            return;
+        };
+        let layers = layer_map_for_output(&output);
+
+        // The order matches how update_keyboard_focus() generally works.
+        let is_overview_open = self.layout.is_overview_open();
+        #[allow(clippy::mutable_key_type)] // Why are you warning me here???
+        let mapped = &self.mapped_layer_surfaces;
+        let layers = |layer| layers.layers_on(layer).rev();
+        let sequence = || {
+            let above = layers(Layer::Overlay).chain(layers(Layer::Top));
+            let below = layers(Layer::Bottom).chain(layers(Layer::Background));
+            let seq = above.chain((!is_overview_open).then_some(below).into_iter().flatten());
+            seq.filter(|surface| {
+                let mapped = mapped.get(surface);
+                mapped.is_some_and(|m| !m.place_within_backdrop())
+                    && surface.cached_state().keyboard_interactivity
+                        == wlr_layer::KeyboardInteractivity::OnDemand
+            })
+        };
+
+        // Some value massaging to iterate either forward or back without boxing.
+        let mut f = sequence();
+        let mut b;
+        let seq: &mut dyn Iterator<Item = _> = if forward {
+            &mut f
+        } else {
+            b = f.rev();
+            &mut b
+        };
+
+        // If we have an on-demand focus, find it in the sequence and focus the next one.
+        let mut found = self.layer_shell_on_demand_focus.is_none();
+        for surface in seq {
+            if found {
+                self.layer_shell_on_demand_focus = Some(surface.clone());
+                return;
+            }
+
+            if self.layer_shell_on_demand_focus.as_ref() == Some(surface) {
+                found = true;
+            }
+        }
+
+        if found {
+            // The focused surface was last; go back to layout.
+            self.layer_shell_on_demand_focus = None;
+        } else {
+            // Went through all layers and didn't find ours; focus the first one if any.
+            let mut seq = sequence();
+            let next = if forward { seq.next() } else { seq.next_back() };
+            self.layer_shell_on_demand_focus = next.cloned();
+        }
+
+        self.queue_redraw(&output);
+    }
+
     /// Tries to find and return the root shell surface for a given surface.
     ///
     /// I.e. for popups, this function will try to find the parent toplevel or layer surface. For
@@ -8328,11 +8480,41 @@ pub struct ClientState {
     pub restricted: bool,
     /// We cannot retrieve this client's socket credentials.
     pub credentials_unknown: bool,
+    /// Serial and deadline for xdg-activation tokens minting from xx-hotkey.
+    pub xx_hotkey_serial: Mutex<Option<(Serial, Instant)>>,
 }
 
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+impl ClientState {
+    pub fn can_create_xx_hotkey_activation_token(&self, serial: Serial) -> bool {
+        let mut guard = self.xx_hotkey_serial.lock().unwrap();
+        if let Some((first_serial, deadline)) = *guard {
+            // Check for expiration.
+            if deadline <= Instant::now() {
+                *guard = None;
+                return false;
+            }
+
+            serial.is_no_older_than(&first_serial)
+        } else {
+            false
+        }
+    }
+
+    pub fn store_xx_hotkey_serial(&self, serial: Serial) {
+        let now = Instant::now();
+        let mut guard = self.xx_hotkey_serial.lock().unwrap();
+        let first_serial = match *guard {
+            // Keep the previous serial if the deadline had not passed yet.
+            Some((first_serial, deadline)) if now < deadline => first_serial,
+            _ => serial,
+        };
+        *guard = Some((first_serial, now + XDG_ACTIVATION_TOKEN_TIMEOUT));
+    }
 }
 
 fn scale_relocate_crop<E: Element>(

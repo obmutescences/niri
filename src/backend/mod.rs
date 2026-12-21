@@ -6,7 +6,6 @@ use niri_config::{Config, ModKey};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::drm::DrmNode;
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::Renderer;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
@@ -57,24 +56,6 @@ impl OutputId {
 }
 
 impl Backend {
-    /// Reclaim dead imports even when no output is being rendered.
-    ///
-    /// Importing a client buffer does not require a frame. In particular, a
-    /// client may create and destroy dmabufs while DPMS is off or all outputs
-    /// are unplugged. Leaving cleanup to frame completion pins their EGLImages
-    /// (and backing GPU/system memory) until the next rendered frame.
-    pub fn cleanup_texture_cache(&mut self) {
-        if let Self::Tty(tty) = self {
-            tty.cleanup_texture_cache();
-        } else {
-            self.with_primary_renderer(|renderer| {
-                if let Err(err) = renderer.cleanup_texture_cache() {
-                    warn!(?err, "error cleaning up renderer texture cache");
-                }
-            });
-        }
-    }
-
     pub fn init(&mut self, niri: &mut Niri) {
         let _span = tracy_client::span!("Backend::init");
         match self {
@@ -178,6 +159,15 @@ impl Backend {
             Backend::Tty(tty) => tty.early_import(surface),
             Backend::Winit(_) => (),
             Backend::Headless(_) => (),
+        }
+    }
+
+    pub fn cleanup_texture_cache(&mut self) {
+        let _span = tracy_client::span!("Backend::cleanup_texture_cache");
+        match self {
+            Backend::Tty(tty) => tty.cleanup_texture_cache(),
+            Backend::Winit(winit) => winit.cleanup_texture_cache(),
+            Backend::Headless(headless) => headless.cleanup_texture_cache(),
         }
     }
 
